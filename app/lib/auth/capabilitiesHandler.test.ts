@@ -1,3 +1,4 @@
+// [Sync] 2026-12-19: check additive search discovery with the original schema ledger.
 // [Input] Injected production capability ledger/connection and an explicitly authenticated service.
 // [Output] Special Runtime routes advertised only with all exact schema requirements; hashes stay strict.
 // [Pos] Provider-free readiness tests; no source-presence or generic-route substitutes.
@@ -41,7 +42,11 @@ describe("request-local batched data discovery", () => {
   it("keeps the complete legacy catalog and order while reading the data ledger once", async () => {
     const result = (await (await handleCapabilities(request)).json()).data;
     expect(result.operations).toEqual(dreamOperations.map(operation => operation.capability));
-    expect(result.operations).toHaveLength(301);
+    expect(result.operations).toHaveLength(302);
+    expect(result.operations[301]).toMatchObject({
+      name: "chat-thread.search-page", kind: "read", user_scope: "dream:read", background_scope: null,
+      contract_sha256: "398d7932f90a320ba0b5f66be6ebd1abbeea0569e2af3074fff7b799dd83be79",
+    });
     expect(mocks.query).toHaveBeenCalledTimes(1);
     const names = new PgDialect().sqlToQuery(mocks.query.mock.calls[0][0]).params;
     expect(names).toEqual([...new Set(requirements.map(required => required.capability))]);

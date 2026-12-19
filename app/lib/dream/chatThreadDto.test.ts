@@ -1,3 +1,4 @@
+// [Sync] 2026-12-19: require bounded search, literal parameters and summary-only title and empty searches.
 // [Sync] 2026-09-27: task-session navigation DTO rejects identity leakage and invalid link states.
 // [Sync] 2026-09-26: queue DTO rejects invalid statuses, revisions and claim payloads.
 // [Input] Legacy immutable envelope/projection and exact timestamp/identity requirements.
@@ -5,7 +6,9 @@
 // [Pos] Primary-owned deterministic Thread/message contract tests.
 // [Sync] 2026-09-14: protect original CAS JSON identity, final projection and microsecond/null semantics.
 import { describe, expect, it } from "vitest";
-import { canonicalMessageJson, chatThreadDto, decodeChatMessage, messagePersistInputDto, messagePageInputDto, pgTimestampToIso, queueEntryDto, queueTransitionInputDto, taskSessionLinksResultDto, threadCreateInputDto } from "./chatThreadDto";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { searchPageQuery } from "./chatThreadSearch";
+import { canonicalMessageJson, chatThreadDto, decodeChatMessage, messagePersistInputDto, messagePageInputDto, pgTimestampToIso, queueEntryDto, queueTransitionInputDto, taskSessionLinksResultDto, threadCreateInputDto, threadSearchPageInputDto, threadSearchPolicy } from "./chatThreadDto";
 import { validateChatThreadActor } from "./chatThreadService";
 import { principalDto } from "../auth/dto";
 const projection = {
@@ -16,6 +19,21 @@ const projection = {
 };
 const principal = principalDto.parse({ subject: "subject-a", canonical_user_id: "9007199254740993", client_id: "browser-a", scopes: ["dream:read", "dream:write"], status: "active" });
 describe("Thread/message DTO compatibility", () => {
+  it("keeps title and empty searches off the message table and binds user input", () => {
+    const input = threadSearchPageInputDto.parse({
+      deck_id: "private-deck", query: "x'%_中文", search_scope: "title", min_score: 0.35, limit: 2, before: null,
+    });
+    const dialect = new PgDialect();
+    const title = dialect.sqlToQuery(searchPageQuery(principal.canonical_user_id, input));
+    expect(title.sql).not.toContain("chat_message");
+    expect(title.sql).not.toContain(input.query);
+    expect(title.params).toEqual(expect.arrayContaining([input.query, input.deck_id, principal.canonical_user_id]));
+    const empty = dialect.sqlToQuery(searchPageQuery(principal.canonical_user_id, { ...input, query: "", search_scope: "all" }));
+    expect(empty.sql).not.toContain("chat_message");
+    for (const change of [{ limit: threadSearchPolicy.pageSize + 1 }, { limit: 0 }, { query: "\0" }, { user_id: "1" }]) {
+      expect(threadSearchPageInputDto.safeParse({ ...input, ...change }).success).toBe(false);
+    }
+  });
   it("requires a revisioned queue state and an explicit claim turn", () => {
     const entry = { message_id: "message-a", thread_id: "thread-a", queue_sequence: "1", status: "queued", revision: 1, dispatch_turn_id: null, created_at: "2026-09-26T00:00:00Z", text: "hello" };
     expect(queueEntryDto.safeParse(entry).success).toBe(true);

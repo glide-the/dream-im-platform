@@ -1,3 +1,4 @@
+<!-- [Sync] 2026-12-19: chat-thread.search-page 按归属筛选并分页，旧搜索限制响应规模。 -->
 <!-- [Sync] 2026-11-08: 原Client可显式登记同路径HTTP loopback回调以支持独立App监听；issuer与资源保持。 -->
 <!-- [Sync] 2026-10-26: Confirmation scans evaluate current claim eligibility before taking Run/entity write locks; original authority and transition checks remain on eligible claims. -->
 <!-- [Sync] 2026-10-26: Workflow/Deck context reads validate an exact active Run persistence grant for original confirmation continuation, without changing OAuth, DTOs or grant issuance. -->
@@ -30,6 +31,14 @@
 # Admin / Dream 认证与领域数据契约
 
 版本`0.1`。状态：既有认证与管理服务已按下述协议运行；本次 Registry199-204 和迁移 0068 仅在工作树与隔离 PostgreSQL 验证，正常数据库尚未激活。精确旧 Google 主体采用、精确旧 Dream credential 采用、真实 Google/credential 返回 Dream 和 Device approve/deny/refresh/revoke 已通过。Dream 模型入口经 Gateway key exact-scope rotation 后返回200，启用的外部MCP OAuth replacement仍待完成后复测可见模型输出。[204 操作源码契约](admin-dream-operation-contracts.json)由真实 Zod 输入/输出与注册表生成，是否可用仍由各操作的物理 capability 判定。Registry170-174 Deck Plugin control、Registry175-182 Claude Plugin、Registry183-184 builtin plugin、Registry185-191 Story Workspace artifact、Registry192-198 Chat queue/task-session和 Registry199-204 task-result 操作按append-only顺序追加，并继续使用DTO → Domain Service → typed Repository → Drizzle路径。Dream生产源码关闭门禁已证明无PostgreSQL凭据、驱动、SQL、ORM、UOW、DDL或数据库fallback；该证据与真实 Google/Device/模型业务回执分别记录，不能相互替代。本稿不是完整生产部署声明。
+
+## 聊天搜索分页读取
+
+`chat-thread.search-page` 追加到既有 301 项之后，使用 `dream:read`、当前主体和原有聊天存储能力。Admin 先发布该操作，Dream 再切换调用。PostgreSQL 18 使用 `casefold` 和 `pg_unicode_fast` 规范化大小写。数据库内按所有者、可选 Deck、查询范围及游标筛选，按 `updated_at DESC NULLS LAST, id DESC` 取至多一页和一条探测记录。标题或空查询跳过消息表。正文仅读取数组中类型为 `text` 的字符串，忽略无法解码的记录、工具数据和推理内容。
+
+普通页的 `before` 取上一页末条的标识和原始更新时间。命中正文时返回分数与摘录。需要字符相似度计算时返回 `message_score=null`，由 Dream 逐条评分。长文本的 `more_text` 为真时，Dream 在同一游标内增加已读字符数 `text_offset`，单独续读该对话。更新或删除导致续读失败时，Dream 丢弃本次搜索结果。页宽、片段长度和旧接口预算由 `threadSearchPolicy` 统一定义。
+
+旧 `chat-thread.search` 的签名保持原样。数据库按对话聚合纯文本，超过行数或总字节预算时返回 `CHAT_SEARCH_PAGE_REQUIRED`。新版 Dream 只接受精确匹配的分页操作摘要。
 
 ## Story Workspace Artifact：故事索引锁键
 
@@ -420,7 +429,7 @@ sequenceDiagram
  A->>DB: rotate old→used + successor atomically
  DB-->>A: commit
  A-->>F: new token pair
- Note over F,A: BFF serializes per handle; never blindly retry unknown refresh
+ Note over F,A: BFF serializes per handle#59; never blindly retry unknown refresh
  F->>A: old token replay
  A->>DB: revoke associated grant/token lineage per package behavior
  A-->>F: invalid_grant → login required
@@ -499,7 +508,7 @@ sequenceDiagram
  DB-->>A: commit
  A-->>D: data + request_id
  D-->>B: original EventBus/SSE event
- Note over D,A: unknown response→same receipt/key recovery; no second Run/message
+ Note over D,A: unknown response→same receipt/key recovery#59; no second Run/message
 ```
 
 ```mermaid
@@ -558,7 +567,7 @@ sequenceDiagram
  R->>FS: exact permitted filesystem operation
  R->>A: artifact checkpoint(request_id,entity/revision,digest)
  A->>DB: atomic metadata/CAS + receipt
- Note over R,FS: CLAUDE_CODE_TMPDIR={AGENT_CWD}/{thread_id}/.claude-tmp; 0700; sandbox exact path
+ Note over R,FS: CLAUDE_CODE_TMPDIR={AGENT_CWD}/{thread_id}/.claude-tmp#59; 0700#59; sandbox exact path
 ```
 
 共享FS根由配置解析，不接受浏览器任意绝对path；Admin不执行Dream shell或管理Runtime。Workspace Mode关闭仍只建runtime root和`.claude-tmp`，不借此启用cwd/context/sidebar/sandbox。

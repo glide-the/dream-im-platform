@@ -1,3 +1,4 @@
+// [Sync] 2026-12-19: append bounded chat search after the frozen Registry301 prefix.
 // [Sync] 2026-11-12: append external-share operations gated by the exact additive capability.
 import {externalShareOperations, externalShareRequirement} from './externalShareDto';
 // [Sync] 2026-11-04: append continuation descriptors after frozen operations.
@@ -149,7 +150,7 @@ function descriptor(source: ReturnType<typeof inputSource>, name: string, kind: 
 export const dreamOperations = [
   descriptor(inputSource("resourceDto", "resourcePolicyReadInputDto"), "resource-policy.read", "read", "resource-policy:read", resourcePolicyReadInputDto, resourcePolicyReadOutputDto, [policy.observer, policy.claudeCodeRuntime]),
   descriptor(inputSource("resourceDto", "resourceObserverPublishInputDto"), "resource-observer.publish", "write", "resource-observer:write", resourceObserverPublishInputDto, resourceObserverPublishOutputDto, [policy.observer, identitySchemaRequirement]),
-  ...Object.entries(chatThreadOperationContracts).filter(([name]) => !Object.hasOwn(chatContinuationContracts, name) && !name.startsWith("chat-input.") && !name.startsWith("task-session.")).map(([name, operation]) => descriptor(inputSource("chatThreadDto", "chatThreadOperationContracts", name), name, operation.kind, null, operation.input, operation.output, [identitySchemaRequirement, ...chatThreadSchemaRequirements], operation.kind === "read" ? "dream:read" : "dream:write")),
+  ...Object.entries(chatThreadOperationContracts).filter(([name]) => name !== "chat-thread.search-page" && !Object.hasOwn(chatContinuationContracts, name) && !name.startsWith("chat-input.") && !name.startsWith("task-session.")).map(([name, operation]) => descriptor(inputSource("chatThreadDto", "chatThreadOperationContracts", name), name, operation.kind, null, operation.input, operation.output, [identitySchemaRequirement, ...chatThreadSchemaRequirements], operation.kind === "read" ? "dream:read" : "dream:write")),
   descriptor(inputSource("userProfileDto", "userProfileInputDto"), "user-profile.current", "read", null, userProfileInputDto, userProfileOutputDto, [identitySchemaRequirement], "dream:read"),
   ...Object.entries(editorSessionOperationContracts).map(([name, operation]) => descriptor(inputSource("editorSessionDto", "editorSessionOperationContracts", name), name, operation.kind, null, operation.input, operation.output, [identitySchemaRequirement, runtimePurposeSchemaRequirement], operation.userScope)),
   ...Object.entries(workflowContextOperationContracts).map(([name, operation]) => descriptor(inputSource("workflowContextDto", "workflowContextOperationContracts", name), name, operation.kind, null, operation.input, operation.output, [identitySchemaRequirement, dreamUnifiedSchemaRequirement], operation.userScope)),
@@ -340,4 +341,7 @@ export const dreamOperations = [
     [identitySchemaRequirement, ...deckVoiceSchemaRequirements], "dream:read"),
   ...Object.entries(chatContinuationContracts).map(([name, operation]) => descriptor(inputSource("chatThreadDto", "chatContinuationContracts", name), name, operation.kind, null, operation.input, operation.output, [identitySchemaRequirement, ...chatThreadSchemaRequirements, chatInputQueueSchemaRequirement, chatContinuationSchemaRequirement], operation.kind === "read" ? "dream:read" : "dream:write")),
   ...Object.entries(externalShareOperations).map(([name, operation]) => descriptor(inputSource("externalShareDto", "externalShareOperations", name), name, operation.kind, null, operation.input, operation.output, [identitySchemaRequirement, runtimePurposeSchemaRequirement, externalShareRequirement], operation.userScope)),
+  descriptor(inputSource("chatThreadDto", "chatThreadOperationContracts", "chat-thread.search-page"),
+    "chat-thread.search-page", "read", null, chatThreadOperationContracts["chat-thread.search-page"].input,
+    chatThreadOperationContracts["chat-thread.search-page"].output, [identitySchemaRequirement, ...chatThreadSchemaRequirements], "dream:read"),
 ] as const;
