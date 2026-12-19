@@ -1,3 +1,4 @@
+// [Sync] 2026-12-19: replace the raw message join with owner-scoped PostgreSQL search pages.
 // [Sync] 2026-11-04: retain original DTOs, add creation origin and protect managed queue rows.
 // [Sync] 2026-09-27: atomically publish target completion and freeze return intent without changing legacy create semantics.
 // [Sync] 2026-09-28: keep ordinary task creation compatible with pre-0068 schema and require exact capability for returning tasks.
@@ -21,11 +22,12 @@ import { z } from "zod";
 import continuationContract from "../../../drizzle/contracts/dream-chat-continuation-v1.json";
 import {canonicalBusinessJson} from "./deckContentCanonical";
 import {guardPersistedDreamConfirmation,type ConfirmationGuardInput} from "./confirmationGuard";
-import { messagePageInputDto, threadCreateInputDto, threadListInputDto, threadSelectVoiceInputDto, queueEnqueueInputDto, queueTransitionInputDto, taskSessionCreateInputDto, taskSessionLaunchInputDto } from "./chatThreadDto";
+import { messagePageInputDto, threadCreateInputDto, threadListInputDto, threadSearchPolicy, type threadSearchPageInputDto, threadSelectVoiceInputDto, queueEnqueueInputDto, queueTransitionInputDto, taskSessionCreateInputDto, taskSessionLaunchInputDto } from "./chatThreadDto";
 import { hasSchemaCapability } from "./database";
 import chatTaskResultContract from "../../../drizzle/contracts/dream-chat-task-result-v1.json";
 import scheduledLinkLifecycleContract from "../../../drizzle/contracts/dream-chat-scheduled-link-lifecycle-v1.json";
 import { TaskSessionResultRepository } from "./taskSessionResultRepository";
+import { legacySearchQuery, searchPageQuery, type SearchRow, type SearchPageRow } from "./chatThreadSearch";
 
 const taskResultCapability = { capability: "dream.chat-task-result.v1", version: 1,
   contractSha256: chatTaskResultContract.contract_sha256 } as const;
@@ -112,14 +114,21 @@ export class ChatThreadRepository {
     return rows.map(projectSummary);
   }
   async search(deckId: string | null) {
-    const rows = await this.transaction.select({ ...summaryFields, message_parts: message.parts }).from(thread).leftJoin(message, eq(message.thread_id, thread.id)).where(and(this.owned(), deckId === null ? undefined : eq(thread.deck_id, deckId))).orderBy(sql`${thread.updated_at} DESC`, asc(message.created_at));
-    const byThread = new Map<string, ReturnType<typeof projectSummary> & { messages_text: string }>();
-    const texts = new Map<string, string[]>();
-    for (const row of rows) {
-      if (!byThread.has(row.id)) { const { message_parts: ignored, ...summary } = row; void ignored; byThread.set(row.id, { ...projectSummary(summary), messages_text: "" }); texts.set(row.id, []); }
-      try { const parts: unknown = JSON.parse(row.message_parts || "[]"); if (Array.isArray(parts)) { const text = parts.filter(p => p && typeof p === "object" && !Array.isArray(p) && p.type === "text").map(p => String(p.text || "").trim()).filter(Boolean).join("\n").trim(); if (text) texts.get(row.id)!.push(text); } } catch { /* preserve malformed-part search exclusion */ }
-    }
-    return [...byThread.values()].map(row => ({ ...row, messages_text: texts.get(row.id)!.join("\n\n") }));
+    const { rows } = await this.transaction.execute<SearchRow & { messages_text: string | null }>(
+      legacySearchQuery(this.canonicalUserId, deckId));
+    if (rows.length > threadSearchPolicy.legacyMaxThreads) throw new AuthBoundaryError("CHAT_SEARCH_PAGE_REQUIRED", 413);
+    return rows.map(({ messages_text, ...summary }) => {
+      if (messages_text === null) throw new AuthBoundaryError("CHAT_SEARCH_PAGE_REQUIRED", 413);
+      return { ...projectSummary(summary), messages_text };
+    });
+  }
+  async searchPage(input: z.infer<typeof threadSearchPageInputDto>) {
+    const { rows } = await this.transaction.execute<SearchPageRow>(searchPageQuery(this.canonicalUserId, input));
+    return {
+      threads: rows.slice(0, input.limit).map(({ messages_text, message_score, more_text, ...summary }) =>
+        ({ ...projectSummary(summary), messages_text, message_score, more_text })),
+      has_more: rows.length > input.limit,
+    };
   }
   async delete(threadId: string) {
     const rows = await this.transaction.delete(thread).where(and(eq(thread.id, threadId), this.owned())).returning({ id: thread.id });

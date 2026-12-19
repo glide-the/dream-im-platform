@@ -1,3 +1,4 @@
+// [Sync] 2026-12-19: append a bounded search candidate page without changing legacy descriptors.
 // [Sync] 2026-11-04: append exact continuation and creation-origin DTOs.
 // [Sync] 2026-09-27: expose a distinct task creation operation that requests result return.
 // [Sync] 2026-09-27: add an owner-filtered task-session source/created navigation projection.
@@ -51,6 +52,35 @@ export const threadResultDto = z.strictObject({ thread: chatThreadDto.nullable()
 export const threadCreateResultDto = z.strictObject({ thread_id: entityId, deck_id: nullableText, voice_id: nullableText });
 export const threadListResultDto = z.strictObject({ threads: z.array(chatThreadSummaryDto) });
 export const threadSearchResultDto = z.strictObject({ threads: z.array(chatThreadSummaryDto.extend({ messages_text: z.string() })) });
+export const threadSearchPolicy = {
+  pageSize: 100,
+  fuzzyCharacters: 8192,
+  continuationCharacters: 128 * 1024,
+  excerptBefore: 40,
+  excerptAfter: 80,
+  excerptCharacters: 512,
+  legacyMaxThreads: 1000,
+  legacyMaxTextBytes: 4 * 1024 * 1024,
+} as const;
+export const threadSearchPageInputDto = z.strictObject({
+  deck_id: nullableText,
+  query: z.string().refine(value => !value.includes("\0")),
+  search_scope: z.enum(["all", "title", "messages"]),
+  min_score: z.number().min(0).max(1),
+  limit: z.number().int().min(1).max(threadSearchPolicy.pageSize),
+  before: z.strictObject({
+    id: entityId, updated_at: isoTimeDto.nullable(),
+    text_offset: z.number().int().positive().safe().optional(),
+  }).nullable(),
+});
+export const threadSearchPageResultDto = z.strictObject({
+  threads: z.array(chatThreadSummaryDto.extend({
+    messages_text: z.string().max(threadSearchPolicy.continuationCharacters * 2), // UTF-16 code units
+    message_score: z.number().min(0).max(1).nullable(),
+    more_text: z.boolean(),
+  })).max(threadSearchPolicy.pageSize),
+  has_more: z.boolean(),
+});
 export const changedResultDto = z.strictObject({ changed: z.boolean() });
 export const messagePersistResultDto = z.strictObject({ message_id: entityId });
 export const messageListResultDto = z.strictObject({ messages: z.array(chatMessageDto) });
@@ -136,6 +166,7 @@ export const chatThreadOperationContracts = {
   "task-session.launch": { kind: "write", input: taskSessionLaunchInputDto, output: taskSessionLaunchResultDto },
   "task-session.create-returning": { kind: "write", input: taskSessionCreateInputDto, output: taskSessionResultDto },
   ...chatContinuationContracts,
+  "chat-thread.search-page": { kind: "read", input: threadSearchPageInputDto, output: threadSearchPageResultDto },
 } as const;
 export type ChatThreadOperation = keyof typeof chatThreadOperationContracts;
 

@@ -1,3 +1,4 @@
+// [Sync] 2026-12-19: route paged history search through the same verified read actor.
 // [Sync] 2026-11-27: 读取普通对话输入队列时投影执行占用。
 // [Sync] 2026-11-26: project expired ordinary execution ownership on queue reads.
 // [Sync] 2026-11-04: owner-scoped continuation transactions.
@@ -72,6 +73,7 @@ export async function runChatThreadOperation(operation: dto.ChatThreadOperation,
     case "chat-thread.get": output = { thread: await store.get(dto.threadIdInputDto.parse(validated.data).thread_id) }; break;
     case "chat-thread.list": output = { threads: await store.list(dto.threadListInputDto.parse(validated.data)) }; break;
     case "chat-thread.search": output = { threads: await store.search(dto.threadSearchInputDto.parse(validated.data).deck_id) }; break;
+    case "chat-thread.search-page": output = await store.searchPage(dto.threadSearchPageInputDto.parse(validated.data)); break;
     case "chat-thread.delete": output = { changed: await store.delete(dto.threadIdInputDto.parse(validated.data).thread_id) }; break;
     case "chat-thread.bind-deck": { const v = dto.threadBindDeckInputDto.parse(validated.data); output = { changed: await store.bindDeck(v.thread_id, v.deck_id) }; break; }
     case "chat-thread.select-voice": output = { changed: await store.selectVoice(dto.threadSelectVoiceInputDto.parse(validated.data)) }; break;
