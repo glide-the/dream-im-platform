@@ -2,9 +2,13 @@
 // [Output] Origin, DTO, redirect and credential-containment contract evidence.
 // [Pos] Provider-free tests for the Admin-owned Dream browser login ingress.
 // [Sync] 2026-09-18: cover initiating-origin redirects for local and public Dream browser entry.
+// [Sync] 2026-12-20: cover first-party app login, registration, exact session receipt and legacy forms.
+import { makeSignature } from "better-auth/crypto";
+import { allowPasswordContinuation, passwordAuthorization } from "./nativePassword";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   handleDreamGoogleEntry,
+  handleDreamPasswordCheck,
   handleDreamPasswordEntry,
   relativeDreamReturnLocation,
   type DreamBrowserEntryProtocol,
@@ -153,5 +157,169 @@ describe("Dream browser entry", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("access-control-allow-origin")).toBe(dreamOrigin);
     expect(await response.json()).toEqual({ next_url: "https://accounts.google.com/o/oauth2/v2/auth?state=opaque" });
+  });
+});
+
+describe("app password handoff", () => {
+  const appOrigin = "http://localhost:5173";
+  const path = "/auth/dream/password";
+  const session = "__Secure-better-auth.session_token=fixture-value%2Bencoded%3D";
+  const issued = session + "; Path=/; Secure; HttpOnly; SameSite=Lax";
+  const fields = { mode: "login", email: "fixture@example.test", password: "private-value", return_to: "/auth/sign-in" };
+  beforeEach(() => {
+    vi.stubEnv("DREAM_DATA_SERVICE_CLIENTS", JSON.stringify([{
+      ...service, origin: appOrigin, redirectUri: appOrigin + "/auth/callback",
+      redirectUris: ["com.example.mobile.auth:/auth/callback"],
+    }]));
+    vi.stubEnv("BETTER_AUTH_SECRET", "fixture-signing-secret-for-password-return");
+    vi.stubEnv("BETTER_AUTH_URL", "https://admin.example/api/auth");
+    vi.stubEnv("AUTH_TRUSTED_ORIGINS", "https://admin.example," + appOrigin);
+    vi.stubEnv("DREAM_API_RESOURCE", appOrigin + "/api");
+    vi.stubEnv("GOOGLE_CLIENT_ID", "fixture");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "fixture");
+  });
+  function entry(mode = "login", origin = appOrigin) {
+    const request = form(path, { ...fields, mode }, origin);
+    request.headers.set("accept", "text/html,application/xhtml+xml");
+    request.headers.set("sec-fetch-dest", "document");
+    return request;
+  }
+  function cookies(...lines: string[]) {
+    return protocol({ password: async () => {
+      const headers = new Headers();
+      for (const line of lines) headers.append("set-cookie", line);
+      return new Response(null, { headers });
+    } });
+  }
+  function authorization() {
+    return new URLSearchParams({
+      client_id: service.oauthClientId, redirect_uri: "com.example.mobile.auth:/auth/callback", nonce: "from-app",
+      state: "original", response_type: "code", code_challenge: "challenge", code_challenge_method: "S256",
+    });
+  }
+  it("resolves the registered app password session only in the signed continuation", () => {
+    const url = new URL("https://admin.example/api/auth/oauth2/authorize");
+    url.search = authorization().toString();
+    const original = new Request(url, { headers: { cookie: session, accept: "text/html" } });
+    const next = passwordAuthorization(original);
+    expect(original.headers.get("cookie")).toBe(session);
+    expect(next.headers.has("cookie")).toBe(false);
+    expect(next.headers.get("accept")).toBe("text/html");
+    const expected = authorization(); expected.set("identity_provider", "password");
+    expect(new URL(next.url).searchParams).toEqual(expected);
+    for (const [name, value] of [
+      ["prompt", "login"], ["identity_provider", "google"], ["max_age", "0"], ["redirect_uri", appOrigin + "/auth/callback"],
+      ["redirect_uri", "com.example.other.auth:/auth/callback"], ["client_id", "other"], ["code_challenge_method", "plain"],
+    ]) {
+      const unchanged = new URL(url); unchanged.searchParams.set(name, value);
+      const request = new Request(unchanged, { headers: original.headers });
+      expect(passwordAuthorization(request)).toBe(request);
+    }
+  });
+  it("checks the same account, signed transaction and registered client at continuation and approval", async () => {
+    const result = await handleDreamPasswordEntry(entry(), cookies(issued));
+    const proof = /"x-dream-password-check": "([^"]+)"/.exec(await result.text())![1];
+    const now = Date.now();
+    const signed = async (overrides: Record<string, string> = {}) => {
+      const query = authorization();
+      query.set("identity_provider", "password");
+      query.set("ba_iat", String(now)); query.set("exp", String(Math.floor(now / 1000) + 600));
+      for (const [key, value] of Object.entries(overrides)) query.set(key, value);
+      query.set("ba_param", "identity_provider"); query.sort();
+      query.set("sig", await makeSignature(query.toString(), process.env.BETTER_AUTH_SECRET!));
+      return query.toString();
+    };
+    const web = new Request("https://admin.example/api/auth/oauth2/consent", { method: "POST" });
+    expect(await allowPasswordContinuation(web, {
+      oauth_query: await signed({ redirect_uri: appOrigin + "/auth/callback" }), accept: true,
+    })).toBe(true);
+    const oauth_query = await signed();
+    for (const step of ["continue", "consent"]) {
+      const request = (cookie = session, check = proof) => new Request("https://admin.example/api/auth/oauth2/" + step, {
+        method: "POST", headers: { cookie, "x-dream-password-check": check },
+      });
+      const decision = step === "continue" ? { postLogin: true } : { accept: true };
+      const body = { oauth_query, ...decision };
+      expect(await allowPasswordContinuation(request(), body)).toBe(true);
+      for (const invalid of [request(""), request(session + ";" + session), request(session.replace("fixture", "old")),
+        request(session, ""), request(session, proof + "a")]) {
+        expect(await allowPasswordContinuation(invalid, body)).toBe(false);
+      }
+      for (const changed of [
+        oauth_query + "&extra=1", await signed({ client_id: "other" }), await signed({ prompt: "login" }),
+        await signed({ redirect_uri: "com.example.other.auth:/auth/callback" }), await signed({ ba_iat: "1" }),
+        await signed({ exp: "1" }), await signed({ code_challenge_method: "plain" }),
+      ]) expect(await allowPasswordContinuation(request(), { ...decision, oauth_query: changed })).toBe(false);
+      if (step === "consent") {
+        expect(await allowPasswordContinuation(request("", ""), { oauth_query, accept: false })).toBe(true);
+      } else {
+        expect(await allowPasswordContinuation(request(), { oauth_query, selected: true })).toBe(false);
+      }
+    }
+  });
+  function verify(cookie: string, proof: string) {
+    return handleDreamPasswordCheck(new Request("https://admin.example" + path, {
+      headers: { cookie, "x-dream-password-check": proof },
+    }));
+  }
+  it.each(["login", "register"])("commits %s before starting PKCE, checking the exact issued cookie", async mode => {
+    const response = await handleDreamPasswordEntry(entry(mode), cookies(issued, "other=1; HttpOnly"));
+    expect(response.status).toBe(200);
+    expect(response.headers.has("location")).toBe(false);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.getSetCookie()).toEqual([issued, "other=1; HttpOnly"]);
+    const html = await response.text();
+    const nonce = /<script nonce="([^"]+)"/.exec(html)![1];
+    expect(response.headers.get("content-security-policy")).toContain("script-src 'nonce-" + nonce + "'");
+    expect(html).toContain('location.replace("http://localhost:5173/auth/start?return_to=%2Fauth%2Fsign-in")');
+    expect(html).toContain('redirect: "error"');
+    expect(html).not.toMatch(/<form|fixture-value|private-value|fixture@example|session_token|\/admin/);
+    const proof = /"x-dream-password-check": "([^"]+)"/.exec(html)![1];
+    const ok = await verify("other=1; " + session, proof);
+    expect(ok.status).toBe(204);
+    expect(ok.headers.get("cache-control")).toBe("no-store");
+    expect(ok.headers.has("access-control-allow-origin")).toBe(false);
+    expect(await ok.text()).toBe("");
+    for (const wrong of ["", session.replace("fixture-value", "previous-account"), session + "; " + session,
+      session.replace("__Secure-", ""), session.replace("session_token", "session-token")]) {
+      expect((await verify(wrong, proof)).status).toBe(409);
+    }
+    expect((await verify(session, "")).status).toBe(409);
+    expect((await verify(session, proof + "x")).status).toBe(409);
+  });
+
+  it("does not continue with no session, duplicate, cleared, insecure or script-readable cookies", async () => {
+    for (const invalid of [[], [issued, issued], [issued + "; Max-Age=0"], [issued + "; Expires=Thu, 01 Jan 1970 00:00:00 GMT"],
+      [issued.replace("; Secure", "")], [issued.replace("; HttpOnly", "")], [issued.replace("__Secure-", "")]]) {
+      const stopped = await handleDreamPasswordEntry(entry(), cookies(...invalid));
+      expect(stopped.status).toBe(409);
+      expect(stopped.headers.getSetCookie()).toEqual([]);
+      expect(await stopped.text()).not.toMatch(/<form|location.replace|fixture-value/);
+    }
+  });
+  it("keeps ordinary web, JSON, errors and Google on the existing paths", async () => {
+    const web = entry("login", "https://dream.example");
+    const framed = entry(); framed.headers.set("sec-fetch-dest", "iframe");
+    const ordinary = entry("login", "http://localhost:5174");
+    for (const request of [web, framed, ordinary]) {
+      const result = await handleDreamPasswordEntry(request, cookies(issued));
+      expect(result.status).toBe(303);
+      expect(result.headers.get("location")).toContain("/auth/start?");
+    }
+    const json = entry(); json.headers.set("accept", "application/json");
+    expect(await (await handleDreamPasswordEntry(json, cookies(issued))).json()).toEqual({
+      next_url: appOrigin + "/auth/start?return_to=%2Fauth%2Fsign-in",
+    });
+    for (const mode of ["login", "register"]) {
+      const denied = await handleDreamPasswordEntry(entry(mode), protocol({ password: async () => new Response(null, { status: 401 }) }));
+      expect(denied.status).toBe(303);
+      expect(denied.headers.get("location")).toBe(appOrigin + "/auth/sign-in?auth_error=" + (mode === "login" ? "credentials" : "registration"));
+    }
+    const google = form("/auth/dream/google", { return_to: fields.return_to }, appOrigin);
+    google.headers.set("accept", "text/html");
+    const response = await handleDreamGoogleEntry(google, protocol());
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toMatch(/^https:\/\/accounts\.google\.com\//);
   });
 });

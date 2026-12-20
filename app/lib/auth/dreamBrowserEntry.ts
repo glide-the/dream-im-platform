@@ -3,9 +3,14 @@
 // [Pos] Admin-owned Dream login interaction; Dream renders the form but never receives credentials.
 // [Sync] 2026-10-11: bind Session baseURL/cookie to the validated actual Admin browser request.
 // [Sync] 2026-09-18: return each Dream browser login to its initiating origin across configured local/public deployment clients.
+// [Sync] 2026-12-20: commit the native password session before navigating back to Dream PKCE.
+import { randomBytes } from "node:crypto";
+import { issuePasswordCheck, passwordCheck } from "./nativePassword";
 import { APIError } from "better-auth/api";
 import { z } from "zod";
-import { AuthBoundaryError, dreamServiceClients } from "./config";
+import {
+  AuthBoundaryError, dreamServiceClients, isAccountAppRedirectUri, serviceBrowserRedirect, serviceRedirectUris,
+} from "./config";
 import { createAdminAuth } from "./server";
 import { withAuthTransaction } from "./database";
 import { productPasswordMinimumLength } from "./password";
@@ -144,6 +149,49 @@ function defaultProtocol(): DreamBrowserEntryProtocol {
   };
 }
 
+// Only the registered loopback login document uses this transition. A normal
+// Web form, JSON client or Google request keeps its existing navigation.
+function nativePasswordClient(request: Request, origin: string, returnTo: string) {
+  if (returnTo !== "/auth/sign-in" || requestsJson(request) || !request.headers.get("accept")?.includes("text/html")) return null;
+  const destination = request.headers.get("sec-fetch-dest");
+  if (destination && destination !== "document") return null;
+  const clients = dreamServiceClients().filter(client => serviceBrowserRedirect(client, origin));
+  return clients.length === 1 && serviceRedirectUris(clients[0]).some(isAccountAppRedirectUri)
+    ? clients[0].oauthClientId : null;
+}
+
+export async function handleDreamPasswordCheck(request: Request) {
+  const matched = await passwordCheck(request);
+  return new Response(null, { status: matched ? 204 : 409, headers: { "cache-control": "no-store" } });
+}
+
+async function nativePasswordReturn(request: Request, issued: Response, location: string, clientId: string) {
+  const nonce = randomBytes(18).toString("base64url");
+  const proof = await issuePasswordCheck(request, issued, nonce, clientId);
+  const headers = new Headers({
+    "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
+    "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+  });
+  const failure = "登录未完成，请关闭此窗口并返回应用重试。";
+  const head = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登录</title>';
+  if (!proof) return new Response(`${head}<p role="alert">${failure}</p></html>`, { status: 409, headers });
+  copyProtocolCookies(issued, headers);
+  // Commit the first-party document before starting a new top-level PKCE
+  // navigation. Only server-selected loopback origins and the fixed path reach here.
+  return new Response(`${head}<p role="status">正在完成登录…</p>
+<script nonce="${nonce}">
+  try { sessionStorage.removeItem("ink.password-return"); } catch { /* The write below must succeed before navigation. */ }
+  fetch("/auth/dream/password", {
+    mode: "same-origin", credentials: "same-origin", cache: "no-store", redirect: "error",
+    headers: { "x-dream-password-check": "${proof}" }
+  }).then(response => {
+    if (response.status !== 204) throw new Error();
+    sessionStorage.setItem("ink.password-return", "${proof}");
+    location.replace(${JSON.stringify(location).replaceAll("<", "\\u003c")});
+  }).catch(() => { document.querySelector("p").textContent = "${failure}"; });
+</script><noscript>${failure}</noscript></html>`, { headers });
+}
+
 export async function handleDreamPasswordEntry(request: Request, protocol: DreamBrowserEntryProtocol = defaultProtocol()) {
   const { browserOrigin } = requestContext(request);
   let input: PasswordEntry;
@@ -156,6 +204,8 @@ export async function handleDreamPasswordEntry(request: Request, protocol: Dream
   try {
     const response = await protocol.password(input, request, callbackURL);
     if (!response.ok) return navigationResponse(request, browserOrigin, failureURL(browserOrigin, input.return_to, input.mode === "register" ? "registration" : "credentials"), undefined, 401);
+    const clientId = nativePasswordClient(request, browserOrigin, input.return_to);
+    if (clientId) return nativePasswordReturn(request, response, callbackURL, clientId);
     return navigationResponse(request, browserOrigin, callbackURL, response);
   } catch (error) {
     if (error instanceof APIError) return navigationResponse(request, browserOrigin, failureURL(browserOrigin, input.return_to, input.mode === "register" ? "registration" : "credentials"), undefined, 401);
