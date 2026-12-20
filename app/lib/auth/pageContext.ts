@@ -1,12 +1,13 @@
 // [Input] Installed-provider signed query, exact auth configuration and registered OAuth client.
 // [Output] Safe consent display context and restricted local login return.
+// [Sync] 2026-12-20: verify the original Google selection before offering a retry in the native browser.
 // [Pos] Auth UI context validation; actual grants remain independently verified by Better Auth.
 // [Sync] 2026-11-02: continue an explicitly selected Google provider only within the original signed OAuth query.
 // [Sync] 2026-09-14: reuse public Better Auth signing primitives; no alternate OAuth issuance.
 import { makeSignature, constantTimeEqual } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 import { oauthClient } from "@ink-memory/db/schema/auth-generated";
-import { AuthBoundaryError, authConfiguration, authScopes } from "./config";
+import { AuthBoundaryError, authConfiguration, authScopes, isAccountAppRedirectUri } from "./config";
 import { withAuthTransaction } from "./database";
 export function searchParamsFromPage(input: Record<string, string | string[] | undefined>) {
   const query = new URLSearchParams();
@@ -37,6 +38,34 @@ export async function selectedGoogleLogin(query: URLSearchParams, secret: string
   return query.getAll("identity_provider").length === 1 && query.get("identity_provider") === "google"
     && await validConsentQuery(query, secret, now);
 }
+export type GoogleLoginContext =
+  | { mode: "open" | "retry"; expiresAt: number }
+  | { mode: "restart" }
+  | null;
+
+export async function googleLoginContext(query: URLSearchParams, secret: string, now = Date.now()): Promise<GoogleLoginContext> {
+  if (!query.getAll("identity_provider").includes("google")) return null;
+  const native = query.getAll("redirect_uri").some(isAccountAppRedirectUri);
+  if (!native && !query.has("sig") && !query.getAll("ba_param").includes("identity_provider")) return null;
+  const original = new URLSearchParams(query);
+  // Better Auth appends these public fields on failure. They cannot select a provider,
+  // extend the expiry, supply a callback address or override any signed parameter.
+  const failed = original.has("error") || original.has("error_description");
+  if (failed) {
+    const signed = original.getAll("ba_param");
+    for (const name of ["error", "error_description"]) {
+      if (signed.includes(name) || original.getAll(name).length > 1) return { mode: "restart" };
+      original.delete(name);
+    }
+  }
+  if (["client_id", "state", "redirect_uri", "exp"].some(key => original.getAll(key).length !== 1 || !original.get(key))) {
+    return { mode: "restart" };
+  }
+  const expiresAt = Number(original.get("exp")) * 1000;
+  if (expiresAt <= now || !await selectedGoogleLogin(original, secret, now)) return { mode: "restart" };
+  return { mode: failed ? "retry" : "open", expiresAt };
+}
+
 export async function readConsentContext(query: URLSearchParams) {
   const config = authConfiguration();
   if (!await validConsentQuery(query, config.secret) || query.getAll("client_id").length !== 1 || query.getAll("scope").length !== 1 || query.getAll("resource").some(resource => resource !== config.resource)) throw new AuthBoundaryError("AUTH_CONTEXT_INVALID", 400);
@@ -44,6 +73,10 @@ export async function readConsentContext(query: URLSearchParams) {
     const rows = await tx.select({ id: oauthClient.clientId, name: oauthClient.name, disabled: oauthClient.disabled, scopes: oauthClient.scopes, redirects: oauthClient.redirectUris }).from(oauthClient).where(eq(oauthClient.clientId, query.get("client_id")!)).limit(1);
     const client = rows[0]; const scopes = query.get("scope")!.split(/\s+/).filter(Boolean);
     if (!client || client.disabled || !client.redirects.includes(query.get("redirect_uri") ?? "") || scopes.some(scope => !authScopes.includes(scope as typeof authScopes[number]) || !client.scopes?.includes(scope))) throw new AuthBoundaryError("AUTH_CONTEXT_INVALID", 400);
-    return { clientName: client.name ?? client.id, scopes, resource: config.resource };
+    const uri = query.get("redirect_uri")!;
+    const state = query.get("state");
+    const nativeReturn = isAccountAppRedirectUri(uri) && query.getAll("redirect_uri").length === 1
+      && state && query.getAll("state").length === 1 ? { uri, state, issuer: config.issuer } : null;
+    return { clientName: client.name ?? client.id, scopes, resource: config.resource, nativeReturn };
   });
 }

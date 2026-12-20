@@ -1,3 +1,4 @@
+<!-- [Sync] 2026-12-20: 补充 Google 登录窗口的正常返回、可重试错误和失效请求处理。 -->
 <!-- [Input] Actual Better Auth composition, explicit legacy mapping and browser/service topology. -->
 <!-- [Output] Current authentication architecture, ownership and product interaction contract. -->
 <!-- [Pos] Auth domain entry document; complete domain/API state remains in the shared contract. -->
@@ -85,3 +86,79 @@ Better Auth 的未知插件或 ORM 异常必须抛到 Admin 外层事务边界�
 当前状态：源码与8文件53项Provider-free合同、类型和lint通过，Dream BFF/Admin实际函数29项跨仓库探针通过；隔离目录的正常构建通过，兼容代码已采用到本机正常Admin。原supervisor完成必要重启，原PostgreSQL数据目录inode保持，现Admin46563/PG46507继续端口3000/54329。现有loopback service只增加`com.inkmemory.loginntn.auth:/auth/callback`与`com.inkmemory.mobile.auth:/auth/callback`，原Client及Web地址保持。原发布入口apply verified=true，随后真实read-only事务dry-run为0差异，数据库/端口/认证主体匹配。普通Simulator已采用，原密码表单→App回调→exchange/session→关闭及一项真实Chat通过；系统会话进入原Admin并取消返回。完整Google账户与真机继续实施，技术、配置发布及真实账号业务按各自范围验收。
 
 采用顺序保留原Web与当前会话：先验证兼容代码，再设置同Client的精确URI并按原发布入口扩展目录，核对Client/权限字段保持后采用App配置。回退优先保留已发布的兼容地址与服务端支持，通过修复版本恢复；缺少本次集合校验的旧Admin代码会影响新App重新认证，需要在回退范围中保留兼容实现。源码、运行配置、已注册状态、App采用和真实授权分别验收。
+
+### 端侧 Google 登录与恢复
+
+用户从应用选择 Google 登录后，系统授权窗口只处理本次 Google 请求。原页面收到公开错误参数时会回到通用邮箱密码表单，用户因此误以为需要另一套账号。应用原登录页继续提供邮箱、注册和 Google 入口。登录窗口沿用单一页面和系统取消操作，省去重复输入或确认。
+
+| 状态 | 系统窗口 | 操作及结果 |
+| --- | --- | --- |
+| 新请求 | 显示正在打开 Google 登录 | 有效的签名选择自动发起一次，用户选择账号 |
+| 服务不可用、Google 返回错误或返回历史缓存页 | 登录未完成，显示重试入口 | 用户点重试后沿原请求重新打开 Google，也可关闭窗口 |
+| 请求过期、签名无效或回调信息不完整 | 提示关闭窗口并返回应用 | 用户重新选择 Google 登录，应用创建新交易 |
+| 接受或拒绝授权 | 显示正在返回应用 | Better Auth 执行一次原生跳转。拒绝结束本次授权，成功由应用核实会话 |
+
+服务端仅在 Google 恢复判定中移除提供方附加的单值 `error` 和 `error_description`。原签名参数表含这些字段或公开错误字段重复时终止本次请求。剩余参数仍须通过原签名、有效期和选择校验。页面从首次渲染开始隔离凭据表单，清理公开错误，保留原 client、state、PKCE 和签名参数。普通登录和设备授权保持原入口。
+
+```mermaid
+sequenceDiagram
+    actor U as 用户
+    participant A as 应用
+    participant S as 系统授权窗口
+    participant P as Better Auth
+    participant G as Google
+    U->>A: 选择 Google 登录
+    A->>P: 新建授权请求
+    P-->>S: 已签名的 Google 选择
+    S->>G: 打开账号选择
+    U->>G: 完成身份验证
+    G-->>P: 提交授权结果
+    opt 首次授权或需要同意
+        P-->>S: 展示权限
+        U->>S: 允许或拒绝
+        S->>P: 提交选择
+    end
+    P-->>A: 通过系统窗口返回原生回调
+    alt 用户允许
+        A->>P: 校验回调并交换会话
+        P-->>A: 返回会话结果
+        A-->>U: 会话有效后进入应用
+    else 用户拒绝
+        A-->>U: 保留登录入口
+    end
+```
+
+```mermaid
+sequenceDiagram
+    actor U as 用户
+    participant S as 系统授权窗口
+    participant P as 认证服务
+    participant A as 应用
+    P-->>S: Google 登录失败
+    alt 原请求有效
+        S-->>U: 显示重试 Google 登录
+        U->>S: 主动重试
+        S->>P: 使用原签名请求发起登录
+    else 原请求已失效
+        S-->>U: 提示返回应用
+        U->>S: 关闭系统窗口
+        U->>A: 重新选择 Google 登录
+        A->>P: 新建授权请求
+    end
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> 打开登录
+    打开登录 --> 等待重试: 请求失败或返回历史页
+    等待重试 --> 打开登录: 用户重试且请求有效
+    等待重试 --> 返回应用重开: 过期
+    打开登录 --> 返回应用重开: 请求失效
+    打开登录 --> 原生回跳: 授权结果
+    原生回跳 --> 登录入口: 拒绝或校验失败
+    原生回跳 --> 已登录: 应用确认会话
+    返回应用重开 --> 登录入口: 取消
+    登录入口 --> 打开登录: 新请求
+```
+
+验收覆盖有效错误、过期、篡改、失败重试、授权允许与拒绝、普通邮箱及设备入口。原生回跳提示只匹配登记地址、原 state、issuer 与允许或拒绝的结果。真实登录验收要求在手机上选择账号、返回应用并确认有效会话。
