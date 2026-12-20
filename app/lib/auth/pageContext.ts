@@ -4,6 +4,7 @@
 // [Pos] Auth UI context validation; actual grants remain independently verified by Better Auth.
 // [Sync] 2026-11-02: continue an explicitly selected Google provider only within the original signed OAuth query.
 // [Sync] 2026-09-14: reuse public Better Auth signing primitives; no alternate OAuth issuance.
+// [Sync] 2026-12-20: distinguish explicit native login from a lost password session.
 import { makeSignature, constantTimeEqual } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 import { oauthClient } from "@ink-memory/db/schema/auth-generated";
@@ -66,6 +67,22 @@ export async function googleLoginContext(query: URLSearchParams, secret: string,
   return { mode: failed ? "retry" : "open", expiresAt };
 }
 
+export type NativePasswordContext = "login" | "restart" | "recover" | null;
+
+export async function nativePasswordContext(query: URLSearchParams, secret: string): Promise<NativePasswordContext> {
+  if (!query.getAll("redirect_uri").some(isAccountAppRedirectUri)) return null;
+  // The app has already collected the password. Only an explicit, signed
+  // authentication prompt can ask for credentials on the provider page.
+  const prompt = query.getAll("prompt");
+  const password = query.getAll("identity_provider").length === 1 && query.get("identity_provider") === "password";
+  if ((query.has("identity_provider") && !password) || query.has("error") || query.has("error_description")
+    || query.getAll("redirect_uri").length !== 1 || query.getAll("state").length !== 1 || !query.get("state")
+    || !await validConsentQuery(query, secret)) return "restart";
+  if (!password && prompt.length === 1 && ["login", "create"].includes(prompt[0])) return "login";
+  return password && !prompt.length && !query.has("max_age") && query.get("code_challenge_method") === "S256"
+    && query.has("ba_iat") && query.has("ba_param") ? "recover" : "restart";
+}
+
 export async function readConsentContext(query: URLSearchParams) {
   const config = authConfiguration();
   if (!await validConsentQuery(query, config.secret) || query.getAll("client_id").length !== 1 || query.getAll("scope").length !== 1 || query.getAll("resource").some(resource => resource !== config.resource)) throw new AuthBoundaryError("AUTH_CONTEXT_INVALID", 400);
@@ -77,6 +94,7 @@ export async function readConsentContext(query: URLSearchParams) {
     const state = query.get("state");
     const nativeReturn = isAccountAppRedirectUri(uri) && query.getAll("redirect_uri").length === 1
       && state && query.getAll("state").length === 1 ? { uri, state, issuer: config.issuer } : null;
-    return { clientName: client.name ?? client.id, scopes, resource: config.resource, nativeReturn };
+    const passwordConsent = !!nativeReturn && query.get("identity_provider") === "password";
+    return { clientName: client.name ?? client.id, scopes, resource: config.resource, nativeReturn, passwordConsent };
   });
 }

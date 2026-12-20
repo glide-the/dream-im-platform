@@ -2,12 +2,13 @@
 // [Output] Context forgery/expiry refusal and restricted login return verification.
 // [Pos] Provider-free auth UI context tests.
 // [Sync] 2026-12-20: cover signed Google error recovery, expiry and server-rendered entry states.
+// [Sync] 2026-12-20: keep native password recovery separate from explicit credential prompts.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import AuthSignIn from "../../auth/sign-in/AuthSignIn";
 import { makeSignature } from "better-auth/crypto";
 import { describe, expect, it } from "vitest";
-import { validConsentQuery, localLoginReturn, selectedGoogleLogin, googleLoginContext } from "./pageContext";
+import { validConsentQuery, localLoginReturn, selectedGoogleLogin, googleLoginContext, nativePasswordContext } from "./pageContext";
 describe("auth page context", () => {
   it("continues only an exact unexpired signed Google selection", async () => {
     const secret = "fixture-signing-secret-longer-than-32-bytes", now = 1_000_000;
@@ -100,6 +101,37 @@ describe("iPhone Google login recovery", () => {
       expect(googleContext).toBeNull();
       expect(html).toContain('type="password"');
       expect(html).toContain("创建账号");
+    }
+  });
+});
+
+describe("native password recovery", () => {
+  const secret = "fixture-signing-secret-longer-than-32-bytes";
+  async function signed(prompt?: string) {
+    const query = new URLSearchParams({
+      client_id: "app", redirect_uri: "com.example.mobile.auth:/auth/callback", state: "original",
+      exp: String(Math.floor(Date.now() / 1000) + 600),
+    });
+    if (prompt) query.set("prompt", prompt);
+    query.sort();
+    query.set("sig", await makeSignature(query.toString(), secret));
+    return query;
+  }
+  it("shows no second password or Admin form when authorization lost the native session", async () => {
+    const tampered = await signed("login"); tampered.set("state", "other");
+    const duplicate = await signed("login"); duplicate.append("prompt", "login");
+    for (const query of [await signed(), tampered, duplicate]) {
+      const nativePassword = await nativePasswordContext(query, secret);
+      expect(nativePassword).toBe("restart");
+      const html = renderToStaticMarkup(createElement(AuthSignIn, { returnTo: "/admin", googleContext: null, nativePassword }));
+      expect(html).toContain("返回应用");
+      expect(html).not.toMatch(/<form|<input|\/admin|<button/);
+    }
+  });
+  it("keeps explicit signed prompts and independent non-native entries available", async () => {
+    for (const prompt of ["login", "create"]) expect(await nativePasswordContext(await signed(prompt), secret)).toBe("login");
+    for (const query of ["", "return_to=%2Fadmin", "redirect_uri=https%3A%2F%2Fdream.example%2Fauth%2Fcallback"]) {
+      expect(await nativePasswordContext(new URLSearchParams(query), secret)).toBeNull();
     }
   });
 });

@@ -3,6 +3,8 @@
 // [Pos] Authentication composition root; Route Handlers only delegate here.
 // [Sync] 2026-10-11: browser-only request baseURL/cookies; retain fixed token, metadata and JWT authority.
 // [Sync] 2026-09-17: keep Dream Google entry account-selectable while advertising separate delegated/background scopes.
+// [Sync] 2026-12-20: check the submitted account on the same request that resumes native password authorization.
+import { allowPasswordContinuation, passwordAuthorization } from "./nativePassword";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
@@ -80,6 +82,10 @@ async function prepareProtocolRequest(request: Request, tx: AuthTransaction) {
   } catch { return oauthError("invalid_request"); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return oauthError("invalid_request");
   if ("user_id" in body || "actor_id" in body || "canonical_user_id" in body) return oauthError("invalid_request");
+  if ((path === "/api/auth/oauth2/continue" || path === "/api/auth/oauth2/consent")
+    && !await allowPasswordContinuation(request, body)) {
+    return oauthError("login_required", 409);
+  }
   if (path.endsWith("/oauth2/token") && typeof body.refresh_token === "string") {
     const digest = createHash("sha256").update(body.refresh_token).digest("hex");
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${digest}, 0))`);
@@ -115,7 +121,7 @@ const browserProtocolPaths = new Set([
 export async function handleAuthOnTransaction(request: Request, tx: AuthTransaction) {
   const prepared = await prepareProtocolRequest(request, tx);
   if (prepared) return prepared;
-  const response = await createAdminAuth(tx, browserProtocolPaths.has(new URL(request.url).pathname) ? request : undefined).handler(request);
+  const response = await createAdminAuth(tx, browserProtocolPaths.has(new URL(request.url).pathname) ? request : undefined).handler(passwordAuthorization(request));
   if (response.status >= 500) throw new ProtocolRollback(response);
   response.headers.set("Cache-Control", "no-store");
   return response;

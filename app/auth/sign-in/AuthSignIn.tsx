@@ -4,21 +4,56 @@
 // [Pos] Login product interaction; credentials never enter storage or diagnostics.
 // [Sync] 2026-11-02: resume the signed Google choice once; error callbacks retain the original retry controls.
 // [Sync] 2026-11-02: remove provider-added public errors before reusing the original signed OAuth query.
+// [Sync] 2026-12-20: keep native passwords out of Admin and let Better Auth dispatch its redirect once.
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { adminAuthClient } from "../../lib/auth/client";
 import { authResponseRedirect, googleLoginCallback } from "../../lib/auth/browserRedirect";
-import type { GoogleLoginContext } from "../../lib/auth/pageContext";
+import type { GoogleLoginContext, NativePasswordContext } from "../../lib/auth/pageContext";
 
 const googleFailure = "Google 登录未完成，请重试。";
 
-export default function AuthSignIn({ returnTo, googleContext }: { returnTo: string; googleContext: GoogleLoginContext }) {
+export default function AuthSignIn({ returnTo, googleContext, nativePassword = null }: {
+  returnTo: string; googleContext: GoogleLoginContext; nativePassword?: NativePasswordContext;
+}) {
   const [register, setRegister] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(googleContext?.mode === "retry" ? googleFailure : "");
   const [restart, setRestart] = useState(googleContext?.mode === "restart");
   const expiresAt = googleContext && googleContext.mode !== "restart" ? googleContext.expiresAt : null;
   const googleStarted = useRef(false);
+  const passwordResumed = useRef(false);
+  useEffect(() => {
+    if (nativePassword !== "recover" || passwordResumed.current) return;
+    passwordResumed.current = true;
+    // This tab can resume once. The server compares its receipt with the
+    // HttpOnly session on the continuation itself, before provider approval.
+    async function resume() {
+      const state = new URLSearchParams(window.location.search).get("state");
+      const key = "ink.password-consent." + state;
+      let needsConsent = false;
+      try {
+        const proof = sessionStorage.getItem("ink.password-return");
+        sessionStorage.removeItem("ink.password-return");
+        if (!state || !proof) { setRestart(true); return; }
+        // The client can start navigation before its promise resolves.
+        sessionStorage.setItem(key, proof);
+        const result = await adminAuthClient.oauth2.continue({ postLogin: true }, {
+          headers: { "x-dream-password-check": proof },
+        });
+        if (result.error || result.data?.redirect !== true || !result.data.url) { setRestart(true); return; }
+        const target = new URL(result.data.url, window.location.origin);
+        needsConsent = target.origin === window.location.origin && target.pathname === "/auth/consent"
+          && target.searchParams.get("state") === state;
+      } catch { setRestart(true); }
+      finally {
+        if (!needsConsent) {
+          try { sessionStorage.removeItem(key); } catch { /* Storage is unavailable. */ }
+        }
+      }
+    }
+    void resume();
+  }, [nativePassword]);
   useEffect(() => {
     if (googleContext?.mode === "retry" || window.location.hash === "#google-error") {
       const returned = new URL(window.location.href);
@@ -49,12 +84,20 @@ export default function AuthSignIn({ returnTo, googleContext }: { returnTo: stri
     };
   }, [expiresAt]);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault();
+    if (busy || nativePassword === "restart") return;
+    setBusy(true); setError("");
     const form = new FormData(event.currentTarget);
     try {
-      const credentials = { email: String(form.get("email")), password: String(form.get("password")), callbackURL: returnTo };
+      const credentials = {
+        email: String(form.get("email")), password: String(form.get("password")),
+        ...(nativePassword ? {} : { callbackURL: returnTo }),
+      };
       const result = register ? await adminAuthClient.signUp.email({ ...credentials, name: String(form.get("name")) }) : await adminAuthClient.signIn.email(credentials);
       if (result.error) { setError(result.error.code === "LEGACY_SUBJECT_LINK_REQUIRED" ? "此账号需要完成已有身份关联，请联系管理员。" : "登录未完成，请检查账号信息后重试。"); return; }
+      // The Better Auth client dispatches redirect:true before resolving.
+      if (result.data && "redirect" in result.data && result.data.redirect === true && "url" in result.data && result.data.url) return;
+      if (nativePassword) { setRestart(true); return; }
       window.location.assign(authResponseRedirect(result.data) ?? returnTo);
     } catch { setError("暂时无法登录，请稍后重试。"); } finally { setBusy(false); }
   }
@@ -70,6 +113,11 @@ export default function AuthSignIn({ returnTo, googleContext }: { returnTo: stri
     catch { setError(googleFailure); } finally { setBusy(false); }
   }
   const field = "mt-2 w-full rounded-xl border border-border-default bg-bg-primary px-4 py-3 outline-none focus:ring-2 focus:ring-accent-primary";
+  if (nativePassword === "restart" || (nativePassword && restart)) return <>
+    <h1 className="text-2xl font-semibold">登录未完成</h1>
+    <p role="alert" className="mt-4 text-text-secondary">请关闭此窗口，返回应用重新登录。</p>
+  </>;
+  if (nativePassword === "recover") return <p role="status">正在完成登录…</p>;
   if (googleContext) {
     if (restart) return <>
       <h1 className="text-2xl font-semibold">请重新发起 Google 登录</h1>
