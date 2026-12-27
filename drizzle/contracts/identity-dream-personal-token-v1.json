@@ -1,0 +1,13 @@
+{
+  "capability": "identity.dream-personal-token.v1",
+  "version": 1,
+  "table": "identity.dream_personal_tokens",
+  "owner": "subject/service/client",
+  "storage": "sha256",
+  "permissions": [
+    "read",
+    "agent"
+  ],
+  "revoke": "terminal",
+  "contract_sha256": "1a8797ac3698fb8af117fa22394cbc9a20ff2c9e7a29f5a82879f1b9de0c5680"
+}

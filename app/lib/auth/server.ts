@@ -1,9 +1,11 @@
+// [Sync] 2026-12-26: server-only short-lived Dream personal token exchange.
 // [Input] Strict auth configuration, dedicated ORM transaction and installed protocol schema.
 // [Output] Admin Better Auth handler with Google, OAuth access tokens, device grant and refresh rotation.
 // [Pos] Authentication composition root; Route Handlers only delegate here.
 // [Sync] 2026-10-11: browser-only request baseURL/cookies; retain fixed token, metadata and JWT authority.
 // [Sync] 2026-09-17: keep Dream Google entry account-selectable while advertising separate delegated/background scopes.
 // [Sync] 2026-12-20: check the submitted account on the same request that resumes native password authorization.
+import { personalTokenSigner } from "./personalTokenSigner";
 import { allowPasswordContinuation, passwordAuthorization } from "./nativePassword";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
@@ -46,6 +48,7 @@ export function createAdminAuth(database: AuthRepositoryDatabase, browserRequest
       } } },
     },
     plugins: [
+      personalTokenSigner,
       jwt({ jwks: { keyPairConfig: { alg: "ES256" } }, jwt: { issuer: configuration.issuer, audience: configuration.resource, expirationTime: "5m" } }),
       oauthProvider({
         loginPage: "/auth/sign-in", consentPage: "/auth/consent", scopes: [...oauthProviderScopes],

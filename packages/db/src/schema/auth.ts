@@ -1,3 +1,4 @@
+// [Sync] 2026-12-26: add owner-scoped Dream personal token digests and lifecycle metadata.
 // [Input] Canonical users/admin membership and installed Better Auth identity catalog.
 // [Output] Explicit subject links, encrypted BFF sessions, claim-bound Runtime delegations, receipts and immutable Preflight requests.
 // [Pos] Admin-owned identity and persistence control schema; all DDL uses forward Drizzle migration.
@@ -214,4 +215,24 @@ export const workflowPreflightRequests = dream.table("workflow_preflight_request
   index("workflow_preflight_requests_preflight_idx").on(table.workflowPreflightId),
   check("workflow_preflight_requests_hash_check", sql`${table.inputSha256} ~ '^[0-9a-f]{64}$'`),
   check("workflow_preflight_requests_owner_check", sql`${table.canonicalUserId} > 0`),
+]);
+
+export const personalTokens = identity.table("dream_personal_tokens", {
+  id: text("id").primaryKey(),
+  tokenHash: text("token_hash").notNull(),
+  ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  serviceId: text("service_id").notNull(),
+  clientId: text("client_id").notNull(),
+  label: text("label").notNull(),
+  permission: text("permission").notNull(),
+  scopes: text("scopes").array().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+}, table => [
+  uniqueIndex("dream_personal_tokens_hash_uidx").on(table.tokenHash),
+  index("dream_personal_tokens_owner_idx").on(table.ownerId, table.serviceId, table.createdAt),
+  check("dream_personal_tokens_permission", sql`${table.permission} IN ('read','agent')`),
+  check("dream_personal_tokens_expiry", sql`${table.expiresAt} > ${table.createdAt}`),
 ]);
