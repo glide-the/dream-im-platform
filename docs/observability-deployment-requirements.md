@@ -2,6 +2,8 @@
 <!-- [Output] 应用发布、部署验收和回滚必须保持的监控要求。 -->
 <!-- [Pos] 仓库只保存发布部署合同；详细运维说明、配置、图表和回执维护在 Notion。 -->
 <!-- [Sync] 2026-11-19: 增加 Dream operation 入口、业务子 Span 与源码定位验收。 -->
+<!-- [Sync] 2026-11-24: 发布保留资源采样与业务观测各自的有效周期和服务器所有的 SDK 适配器。 -->
+<!-- [Sync] 2026-12-18: 发布保持 ECS 主机和进程指标停采，数据库、应用指标及调用链独立验收。 -->
 
 # 监控发布部署要求
 
@@ -14,16 +16,19 @@
 - 保留现有 observability systemd drop-in 和原 `NODE_OPTIONS`，监控 preload 只能追加；不得以整项覆盖的方式丢失原有启动设置。
 - 私有监控配置及凭据留在服务器受限配置中，保持原所有权和权限；不进入 Git、应用制品、日志、截图或发布回执。
 - 保持已授权的采集范围和脱敏策略；普通发布不启用模型正文、SQL 参数或应用日志采集，不扩大数据库监控账号的业务数据权限。
+- 普通发布保持两台 ECS 的 Prometheus 主机、进程及云服务指标导出关闭，不重新启用相应 exporter。保留数据库巡检、ARMS 运行时、接口和并发指标各自的采集周期及服务器适配器。
 
 ## 部署后验收
 
 - 原服务、HTTP、认证与数据库能力继续通过既有发布检查。
-- 分别核对主机及数据库指标在实际数据源持续更新、Admin 的近期接口和数据库调用链可查询；本机 exporter HTTP 200 或 SDK 初始化日志不能单独作为云端验收。
+- 核对 PostgreSQL 指标按配置周期更新，Admin 的近期接口和数据库调用链可查询。已停采的 ECS 资源面板无新样本符合预期。变更采集策略时，分别核对上层策略、两台实例和实际抓取目标，避免恢复默认采集。
 - 在新采样的 Admin 调用链中核对 Dream operation 的入口名称，例如 `POST /api/internal/dream/v1/operations/deck.default-plugin.resolve`。已注册 operation 用具体路径分组，未注册输入沿用路由模板。升级 Next.js 时回查入口 Span 名称及 `http.route`。
 - 展开入口下的实际处理函数，例如 `handleChatScheduledTaskOperation`、`handleManagedMcp` 或 `handleDeckDefaultPluginResolve`。在 Span 属性中查看 `code.function.name`、`code.file.path` 和 `ink.dream.operation`。
 - 业务调用到对应阶段时，核对 `requireDreamService`、`parseAuthDto`、`withDataTransaction`、`readSchemaCapabilities` 和 `ReceiptRepository.execute` 的层级及耗时。`parseAuthDto` 的 `ink.dream.dto.name` 与 `ink.dream.dto.file` 指向 operation 注册使用的 DTO。默认插件解析与默认 Deck 对齐另有 Service 和 Repository Span。
 - 数据库 exporter 的存活与其到 PostgreSQL 的连接成功分别检查。采集来源变化时先核对实际来源，再维护监控专用规则；不改原业务规则。
 - 监控采样、角色权限及资源预算的修改单独留存变更和云端验收证据。正常流量快照不作为接口容量结论，连接池调整需要另行测量。
+- 采集周期变更须回查云端实际任务和样本时间；Grafana 查询步长不作为采集降频的证据。低频资源及积压样本保留更新时间，缺少新样本不补零。
+- 升级监控 SDK 时，复测资源回调降频、失败重试及移除，并验证接口和并发业务指标仍按各自周期导出；仅初始化成功不足以证明适配器兼容。
 
 ## 回滚与恢复
 

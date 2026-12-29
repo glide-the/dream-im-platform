@@ -1,3 +1,5 @@
+<!-- [Sync] 2026-12-27: 个人 Token 的 0088 迁移、两次发布和真实验证。 -->
+<!-- [Sync] 2026-12-24: 更新 Admin、代理和订阅任务的服务归属，区分两端发布入口。 -->
 <!-- [Sync] 2026-11-12: 登记独立订阅周期timer、原服务入口及正常触发回执。 -->
 <!-- [Sync] 2026-11-08: 核对ECS现有Docker NAT出口，并将models.dev按精确域名接入Tinyproxy。 -->
 <!-- [Sync] 2026-11-08: 当前服务沿手动Actions与完整制品维护，历史基础unit原文保留，发布／网络／真实业务分别留证。 -->
@@ -16,7 +18,7 @@
 
 当前Admin打包发布从GitHub **Build and deploy Admin (manual) → Run workflow → main** 发起，完整Linux制品由受限SSH接收器切换原systemd服务。操作步骤归[部署指南](deploy.md)，构建预算与异常处理归[构建内存与发布失败恢复](release-build-memory-and-recovery.md)。
 
-本手册维护服务职责、当前有效drop-in、日常日志与计划启停。首次创建章节保留2026-10-25～31的基础unit及出口配置原文，其中`local:stable`和2048MiB堆为历史记录。2026-11-14切换外部PostgreSQL后，应用入口为`pnpm run start`，数据库由另一主机的独立服务托管。修改前读取合并后的有效属性，保留各自服务账户、私有配置和现用数据库。
+普通发布沿用下列分工。首次创建章节和历史记录中的单机命令仅供回溯，操作前在对应主机核对有效 unit、端口和现用数据库身份。
 - [ECS 首次创建与配置记录](#ecs-首次创建与配置记录)
 - [ECS 日常使用与维护](#ecs-日常使用与维护)
 - [创建与使用记录](#创建与使用记录)
@@ -25,22 +27,24 @@
 
 | 所在位置 | 服务 / 标签 | 配置位置 | 职责及正常状态 |
 | --- | --- | --- | --- |
-| 应用ECS `39.97.252.88` | `ink-memory-admin.service` | `/etc/systemd/system/ink-memory-admin.service` | 运行完整制品的`pnpm run start`；托管Next.js／Gateway，正常为active/running |
+| 内网 `172.24.244.97` | `ink-memory-admin.service` | `/etc/systemd/system/ink-memory-admin.service` 与 drop-in | `pnpm run start --hostname 127.0.0.1`，保留私有监听和 ARMS，校验数据库余量 |
+| 内网 `172.24.244.97` | `ink-memory-subscription-periods.timer` | 同名 systemd unit | 唯一订阅调度，公网机旧任务保持停用 |
+| 公网 `39.97.252.88` | Nginx 与 `ink-admin-link.service` | 站点配置及专用 systemd unit | 原域名和 IP 接入、回环兼容、双向加密转发 |
 | 数据库ECS `172.24.244.97` | `ink-memory-postgresql.service` | `/etc/systemd/system/ink-memory-postgresql.service` | 以`ink-postgres`运行PostgreSQL 18.1，监听私网54329；active/running、开机启用 |
-| ECS | `ink-admin-egress.service` | `/etc/systemd/system/ink-admin-egress.service` | Tinyproxy监听回环17891，指定域名经ECS现有Docker NAT出口17892转发；`active (running)` |
-| ECS | `ink-admin-local-ports.service` | `/etc/systemd/system/ink-admin-local-ports.service` | 加载本服务自己的 nftables 表；一次性任务完成后为 `active (exited)` |
+| 公网 `39.97.252.88` | Docker 出口 | `127.0.0.1:17892` | 经通道供内网 Admin 使用，保留原 Tinyproxy 服务和配置 |
+| 公网 `39.97.252.88` | `ink-admin-local-ports.service` | `/etc/systemd/system/ink-admin-local-ports.service` | 加载本服务自己的 nftables 表；一次性任务完成后为 `active (exited)` |
 
 本手册命令在对应主机执行；历史首次创建章节属于应用ECS，独立数据库维护属于数据库ECS。2026-11-08已实际核对并使用应用ECS本机Docker NAT出口，见[价格目录出口回执](verification/ecs-pricing-catalog-egress-20261108.md)。个人电脑桥接的历史事实与其他待核对项保留在[问题记录](verification/ecs-admin-temporary-bridges-20261029.md)。
 
 2026-11-14起，数据库独立于Admin应用生命周期。停止或重启应用不再关闭PostgreSQL；原应用主机的数据目录保留停机快照，不能自动重新上线。内嵌supervisor生命周期仅适用于明确配置为`embedded-postgres`的实例。
 
-Admin **Requires** 防火墙服务，并要求Artifact bind mount可用；对出口服务使用 **Wants**。出口失败按请求边界反馈。`Type=simple` 的running用于进程状态，完整就绪还需Ready日志、HTTP与鉴权检查。
+内网 Admin 需要只读 Artifact 挂载。公网 Nginx 与服务出口依赖 `ink-admin-link.service`。分别验证内网应用、原 IP、域名、鉴权和代理可用性。
 
-## 当前发布与恢复（2026-11-14）
+## 当前发布与恢复（2026-12-24）
 
 - 发布由[手动Actions](https://github.com/glide-the/dream-im-platform/actions/workflows/deploy-admin.yml)产生完整源码、Linux依赖闭包、db／Next构建输出与逐文件摘要。ECS只消费已验证制品，保留原PostgreSQL、env、认证和权限。
-- root所有的`/usr/local/libexec/ink-admin-action-deploy.py`读取0600配置`/etc/ink-memory-admin/github-deploy.json`。专用key仅允许固定preflight／deploy命令；GitHub `admin-production`只允许main，个人SSH key留在原位置。
-- 当前发布器所有的覆盖项为`/etc/systemd/system/ink-memory-admin.service.d/zzzz-github-actions.conf`，设置候选WorkingDirectory、清空旧ExecStart并按root配置选择入口。现用`postgres`模式为`pnpm run start`，GitHub环境变量`ADMIN_DATABASE_MODE=postgres`与之核对。创建章节的基础unit与较早drop-in继续保留；有效入口由`systemctl show`核对。
+- 两端的 `/usr/local/libexec/ink-admin-action-deploy.py` 职责不同。公网端仅转发经校验的 `preflight postgres`、`deploy … postgres`，保留专用 key 的固定命令。内网端执行原接收器，读取 root 所有的 `0600` 配置。不可用同一文件覆盖两端。
+- 接收器维护 `zzzz-github-actions.conf` 中的制品目录。保留随后生效的 ARMS 与 `zzzzzz-private-listener.conf` 覆盖项，核对最终 `ExecStart`、服务账户和 `ADMIN_DATABASE_MODE=postgres`。
 - 普通发布只执行显式目标的check-only迁移检查。有pending migration时在切换前停止，schema继续由Admin Drizzle显式前向发布。
 - receiver校验原实例／运行账户、Node版本、制品摘要、原私有env及资源后才切换；外部模式核对五个角色连接和cluster/database身份，内嵌模式才核对本机数据库目录。本机健康或固定公网HTTP200检查失败时恢复前一应用drop-in／完整制品，继续使用同一现用数据库。
 - 公网等待预算由服务器`public_health_timeout_seconds`提供，当前ECS为20秒。本机健康期限独立；runner公网结果写入Step Summary，HTTP状态或transport_error保持原值。公网失败分类只记录异常类型／HTTP状态，凭据和正文退出日志。
@@ -100,7 +104,7 @@ WantedBy=multi-user.target
 
 现用HBA以SCRAM允许应用私网`172.24.244.96/32`上的四个既有登录角色及回环连接，其他来源不匹配允许规则。应用主机继续管理自己的回环端口防火墙；本轮没有修改安全组或主机防火墙。目标swap为空、zswap为N，`swapfile.swap`已mask，fstab对应条目移除，交换文件本身保留。
 
-普通应用维护在应用ECS执行，数据库启停在数据库ECS执行。原源库保留在应用主机`/var/lib/ink-memory-admin/postgres`，不能用它替换现用目标库。完整切换、首轮恢复和最终核验见[迁移回执](verification/external-postgresql-cutover-20261114.md)。
+Admin 与独立 PostgreSQL 服务均在内网 ECS 维护。公网机上的历史源库保持停机，见[上次数据库迁移回执](verification/external-postgresql-cutover-20261114.md)。
 
 ## ECS 首次创建与配置记录
 
@@ -387,6 +391,8 @@ curl -fsS --max-time 15 http://127.0.0.1:3000/admin/login >/dev/null
 
 ### 状态、日志与启停
 
+下列单机示例为历史记录。按页首清单在各自主机执行相关部分，勿在公网机启用旧 Admin 或订阅任务。
+
 ```bash
 # 状态与是否开机启用。
 systemctl status ink-memory-admin.service ink-admin-egress.service ink-admin-local-ports.service --no-pager -l
@@ -524,6 +530,7 @@ rm /run/ink-admin-local-update.nft
 | 2026-10-31 | 关闭 swap / zswap，移除 fstab 的 swap 条目并 mask `swapfile.swap`；Admin swap 上限设为 0，取消旧启动限流 | `swapon --show` 为空、SwapTotal=0、zswap=N；Admin 原 PID 1070 保持，未重启；`systemd-analyze verify` 退出 0，登录页 200 |
 | 2026-11-08 | GitHub手动Actions完整制品发布；专用受限key、root receiver、check-only检查及start:embedded采用 | [发布回执](verification/chat-continuation-20261108.md)：run42476219452 attempt2成功，原env、数据inode、87条迁移及精确capability保持；真实跨端模型验收待本人认证 |
 | 2026-11-08 | 为价格目录追加models.dev精确出口规则，复用现有ECS Docker NAT代理，仅重启Tinyproxy | [出口回执](verification/ecs-pricing-catalog-egress-20261108.md)：应用相同Node配置完整下载5966066字节，HTTP200、852毫秒、退出0；Admin原PID保持 |
+| 2026-12-27 | 手动发布 Admin，执行 0088，独立切换 Dream Web 和后端 | [部署和真实授权回执](verification/dream-personal-token-release-20261227.md)。首轮公网回检失败并回退，第二轮成功。原 Token 续期后完成一次 Agent 调用，撤销后请求返回 401。 |
 
 每次维护追加日期、操作对象、修改文件、执行命令、退出码／关键结果、就绪验证和回退情况；DSN、密钥、token及用户正文退出记录。发布、HTTP检查、真实账户／模型验收分别登记。
 
