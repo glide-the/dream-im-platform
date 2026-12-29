@@ -1,3 +1,4 @@
+<!-- [Sync] 2026-12-24: 发布制品落在内网 Admin 主机，公网 ECS 保留原入口和代理。 -->
 <!-- [Sync] 2026-11-12: 按次发布期限保持20分钟默认；登记慢速制品传输与正常Admin发布回执。 -->
 <!-- [Sync] 2026-11-12: 订阅周期任务绑定当前Admin release，以独立systemd timer执行原续期服务。 -->
 <!-- [Sync] 2026-11-08: 指定域名出口已核对为ECS本机Docker NAT代理，价格目录沿既有Tinyproxy接入。 -->
@@ -18,9 +19,12 @@
 
 本指南仅说明线上 ECS 的部署。各项 systemd 服务的完整配置、创建步骤、启停与更新、日志、限速恢复和操作记录，见[Admin 线上服务创建、维护与使用记录](deploy-services.md)。所有运维命令在对应 ECS 上执行。
 
-2026-11-14现用拓扑：应用仍在`39.97.252.88`（私网`172.24.244.96`），以`INK_DATABASE_MODE=postgres`和`pnpm run start`运行；PostgreSQL在`172.24.244.97:54329`，由独立`ink-memory-postgresql.service`管理。五个角色连接均使用同一个目标数据库，凭据及密钥保留。原应用主机的数据目录仅保留停机快照，不再自动启动。切换与验证见[本次回执](verification/external-postgresql-cutover-20261114.md)。
+**现用拓扑（2026-12-24）**  `39.97.252.88` 保留原 IP、域名、证书和受限 SSH 发布入口。`172.24.244.97` 运行 Admin、Gateway、订阅定时任务与独立的 PostgreSQL 服务。应用按 `INK_DATABASE_MODE=postgres` 启动，五个角色经 `127.0.0.1:54329` 访问原数据库。保留[历史迁移](verification/external-postgresql-cutover-20261114.md)后的停机源库，禁止自动启动。
 
-线上出口和持久文件应由服务器设施提供。2026-11-08已核对指定域名经ECS本机现有Docker NAT代理转发，并为价格目录接入同一出口，见[价格目录出口回执](verification/ecs-pricing-catalog-egress-20261108.md)。历史个人电脑桥接及文件复制事项保留在[临时桥接问题记录](verification/ecs-admin-temporary-bridges-20261029.md)；本次只核对并维护价格目录出口，未重新验收文件同步。
+- 公网主机的 `ink-admin-link.service` 提供双向回环转发。Nginx 通过 `127.0.0.1:13000` 到达内网 Admin 的 `127.0.0.1:3000`。保留公网机回环 `3000` 供原有客户端使用。公网 IP 和域名都要验证登录页、鉴权与流式转发。
+- 内网主机的 Admin 默认 HTTP(S) 和模型代理都使用本机 `127.0.0.1:17892`，经上述通道连接公网机 Docker 代理。数据库和内网服务直连。发布时保留 ARMS 预加载、仅回环监听、禁用交换和同机数据库的内存余量。
+- `ADMIN_SSH_HOST` 继续指向公网机。公网机仅转交受限发布命令与制品，实际接收器安装在内网机。确认 `preflight postgres` 返回内网机身份。订阅任务只启用一份。回滚前区分两台机器上同名的接收脚本。
+- Artifact 工作区须只读挂载。验收时单独核对文件新鲜度，迁移时的一次复制无法保证后续同步。
 
 ## 订阅周期自动推进
 
@@ -45,7 +49,7 @@
 
 仓库变量：`ADMIN_NODE_VERSION`。环境变量：`ADMIN_SSH_HOST`、`ADMIN_SSH_PORT`、`ADMIN_SSH_USER`、`ADMIN_PUBLIC_ORIGIN`。环境secrets：`ADMIN_DEPLOY_SSH_KEY`与`ADMIN_DEPLOY_KNOWN_HOSTS`。专用公钥保留现有authorized_keys，仅附加带`restrict`和固定command的发布入口；原个人SSH key保持在原位置。`admin-production`仅允许main，部署执行无需新增人工确认。
 
-接收脚本[admin-action-deploy.py](../scripts/admin-action-deploy.py)安装为root所有，配置保存在服务器`/etc/ink-memory-admin/github-deploy.json`，权限0600。配置明确原实例、service、运行用户、Node/pnpm、release根、现用PostgreSQL根、本机／公网健康URL及本机预算；公网URL固定为当前Admin域名的`/admin/login`，preflight和激活后分别检查。脚本只接受`preflight`或四段具名deploy命令，退出任意shell／scp／端口转发路径。制品由[package-admin-release.mjs](../scripts/package-admin-release.mjs)生成，私有env保留在ECS，从原release复制并校验字节，不进入GitHub制品。
+内网主机上的接收脚本[admin-action-deploy.py](../scripts/admin-action-deploy.py)安装为root所有，配置保存在服务器`/etc/ink-memory-admin/github-deploy.json`，权限0600。配置明确原实例、service、运行用户、Node/pnpm、release根、现用PostgreSQL根、本机／公网健康URL及本机预算；公网URL固定为当前Admin域名的`/admin/login`，preflight和激活后分别检查。脚本只接受`preflight`或四段具名deploy命令，退出任意shell／scp／端口转发路径。制品由[package-admin-release.mjs](../scripts/package-admin-release.mjs)生成，私有env保留在ECS，从原release复制并校验字节，不进入GitHub制品。
 
 当前流程取代下文历史的服务器原地源码构建步骤。手动诊断、服务恢复及原迁移权限继续沿既有运维合同。
 
@@ -158,7 +162,7 @@ curl -fsS https://<admin-domain>/admin/login >/dev/null
 
 ## 本次 ECS 的服务拓扑与维护
 
-下表记录2026-11-14核对后的现用拓扑；实时`WorkingDirectory`、`ExecStart`、堆选项与资源覆盖项仍须在每次维护时核对。2048 MiB堆属于已记录的容量风险，禁止直接复制为新构建预算。历史创建参数与修订后的操作要求分别由[服务手册](deploy-services.md)及[专项手册](release-build-memory-and-recovery.md)承载。
+下表及本节旧配置保留 2026-11-14 的迁移背景。现行发布按页首拓扑执行，勿将旧端口、资源上限或服务归属用于当前实例。
 
 | 项目 | 实际配置 |
 | --- | --- |
