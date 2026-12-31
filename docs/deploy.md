@@ -1,3 +1,5 @@
+<!-- [Sync] 2026-12-31: 统一应用公网出口。发布接收器单独保留回环兼容入口。 -->
+<!-- [Sync] 2026-12-31: 修订 VPC 直连、来源限制、代理兼容要求及公网旧库退役后的回滚边界。 -->
 <!-- [Sync] 2026-12-24: 发布制品落在内网 Admin 主机，公网 ECS 保留原入口和代理。 -->
 <!-- [Sync] 2026-11-12: 按次发布期限保持20分钟默认；登记慢速制品传输与正常Admin发布回执。 -->
 <!-- [Sync] 2026-11-12: 订阅周期任务绑定当前Admin release，以独立systemd timer执行原续期服务。 -->
@@ -19,10 +21,12 @@
 
 本指南仅说明线上 ECS 的部署。各项 systemd 服务的完整配置、创建步骤、启停与更新、日志、限速恢复和操作记录，见[Admin 线上服务创建、维护与使用记录](deploy-services.md)。所有运维命令在对应 ECS 上执行。
 
-**现用拓扑（2026-12-24）**  `39.97.252.88` 保留原 IP、域名、证书和受限 SSH 发布入口。`172.24.244.97` 运行 Admin、Gateway、订阅定时任务与独立的 PostgreSQL 服务。应用按 `INK_DATABASE_MODE=postgres` 启动，五个角色经 `127.0.0.1:54329` 访问原数据库。保留[历史迁移](verification/external-postgresql-cutover-20261114.md)后的停机源库，禁止自动启动。
+**现用拓扑（2026-12-31）**  `39.97.252.88`（内网 `172.24.244.96`）保留原 IP、域名、证书和受限 SSH 发布入口。`172.24.244.97` 运行 Admin、Gateway、订阅定时任务与独立的 PostgreSQL 服务。应用按 `INK_DATABASE_MODE=postgres` 启动，五个角色经 `127.0.0.1:54329` 访问现用数据库。[历史迁移](verification/external-postgresql-cutover-20261114.md)的公网源库及旧 Docker 数据库卷已退役。发布和回滚不得在公网机初始化数据库。
 
-- 公网主机的 `ink-admin-link.service` 提供双向回环转发。Nginx 通过 `127.0.0.1:13000` 到达内网 Admin 的 `127.0.0.1:3000`。保留公网机回环 `3000` 供原有客户端使用。公网 IP 和域名都要验证登录页、鉴权与流式转发。
-- 内网主机的 Admin 默认 HTTP(S) 和模型代理都使用本机 `127.0.0.1:17892`，经上述通道连接公网机 Docker 代理。数据库和内网服务直连。发布时保留 ARMS 预加载、仅回环监听、禁用交换和同机数据库的内存余量。
+- Nginx 的普通请求和登录回调都直连 `172.24.244.97:3000`。保留两端 `127.0.0.1:3000` 供原有客户端和发布健康检查使用。公网 IP 和域名都要验证登录页、鉴权与流式转发。
+- Admin 与订阅服务在进程启动前分别设置 `HTTP_PROXY=http://172.24.244.96:17892` 和 `HTTPS_PROXY=http://172.24.244.96:17892`，保留 `NODE_OPTIONS` 中的 `--use-env-proxy`、ARMS 和内存参数。小写同名变量保持未设置，或与大写值一致。不要用 Next 启动后加载的环境文件替代进程配置。
+- `NO_PROXY` 精确列出 `localhost,127.0.0.1,::1,[::1],172.24.244.96,172.24.244.97,100.100.100.200` 等已核准内网目标。发布后核对实际进程和代理连接，验证 Provider 及 models.dev，检查原内网访问。应用忽略旧 `MODEL_EGRESS_PROXY_URL` 和数据库开关。保留回环端口供受限发布接收器与旧版回滚使用。
+- 启动前核对[两端防火墙和兼容端口](deploy-services.md#服务清单与职责)。跨机访问仅允许 `.96 → .97:3000` 和 `.97 → .96:17892`。保持 `ink-admin-link.service` 停用，保留 ARMS 预加载、禁用交换及同机数据库的内存余量。
 - `ADMIN_SSH_HOST` 继续指向公网机。公网机仅转交受限发布命令与制品，实际接收器安装在内网机。确认 `preflight postgres` 返回内网机身份。订阅任务只启用一份。回滚前区分两台机器上同名的接收脚本。
 - Artifact 工作区须只读挂载。验收时单独核对文件新鲜度，迁移时的一次复制无法保证后续同步。
 
@@ -148,14 +152,18 @@ pnpm local:stable
 
 按实际域名、绑定地址、端口和转发协议渲染[Admin nginx 模板](../deploy/nginx/ink-memory-admin.conf.template)，放入 nginx 的 HTTP include（如 `sites-available`/`sites-enabled`）。`__ADMIN_FORWARDED_PROTO__` 在本次上游终止 TLS 的拓扑中使用 `https`；由 nginx 自身终止 TLS 时可使用 `$scheme`。模板包含独立的 WebSocket upgrade map，并对 Google callback 关闭携带授权码的请求日志与 upstream 重试。
 
-本次主机配置为 `/etc/nginx/sites-available/ink-memory-admin`，上游为 `http://127.0.0.1:3000`。先保留现有 Admin 配置，确认候选应用和最终源数据通过验证，再执行 `nginx -t` 并平滑 reload。只修改文件而未 reload 时，现有 worker 仍使用旧配置，不能据此宣称公网已切换。
+公网主机配置为 `/etc/nginx/sites-available/ink-memory-admin`，上游为 `http://172.24.244.97:3000`。先保留现有 Admin 配置，确认候选应用和最终源数据通过验证，再执行 `nginx -t` 并平滑 reload。只修改文件而未 reload 时，现有 worker 仍使用旧配置，不能据此宣称公网已切换。
 
-先验证数据库身份与完整迁移记录，再验证本机端口、nginx 域名路由和公网入口：
+先验证数据库身份与完整迁移记录，再依次检查内网机回环、公网机的直连上游与 Nginx、外部 HTTPS 入口。
 
 ```bash
-curl -fsS http://127.0.0.1:<admin-port>/admin/login >/dev/null
-curl -fsS -H 'Host: <admin-domain>' http://127.0.0.1/admin/login >/dev/null
-curl -fsS https://<admin-domain>/admin/login >/dev/null
+# 内网机
+curl -fsS --noproxy '*' http://127.0.0.1:3000/admin/login >/dev/null
+# 公网机
+curl -fsS --noproxy '*' http://172.24.244.97:3000/admin/login >/dev/null
+curl -fsS --noproxy '*' --resolve ink-admin.suoxya.com:443:127.0.0.1 https://ink-admin.suoxya.com/admin/login >/dev/null
+# 外部客户端
+curl -fsS https://ink-admin.suoxya.com/admin/login >/dev/null
 ```
 
 登录页返回 `200` 只证明路由可达。还要用既有受限角色验证数据库访问，并按当前业务范围验证认证和受保护能力。最终回执记录源码提交、启动命令、运行身份、服务状态、数据校验和各验证命令的退出码；文档更新本身不代表远端已经部署完成。
@@ -169,7 +177,7 @@ curl -fsS https://<admin-domain>/admin/login >/dev/null
 | Admin 服务 | `39.97.252.88`上的`ink-memory-admin.service`，用户`ink-admin`，执行`/opt/ink-admin-node/bin/pnpm run start` |
 | 完整制品 | `/srv/ink-admin-releases/actions-43462851337-7cd999efef57/app`，source `7cd999efef57b97c20723e56427e8cda677762d0` |
 | PostgreSQL | `172.24.244.97:54329`，`ink-memory-postgresql.service`，用户`ink-postgres`，数据目录`/var/lib/ink-memory-postgresql/data-20261114` |
-| 旧源库保留 | 应用主机`/var/lib/ink-memory-admin/postgres`，已停止且不自动重启 |
+| 历史源库 | 迁移时保留的 `/var/lib/ink-memory-admin/postgres` 已于 2026-12-31 归档并移除 |
 | Admin 监听 | 端口 `3000`，主机防火墙拒绝来自非回环接口的 `3000`、`54329` 访问 |
 | nginx | `/etc/nginx/sites-available/ink-memory-admin` → `http://127.0.0.1:3000` |
 | Artifact 数据目录 | `/var/lib/ink-memory-admin/artifacts`，只读 bind 到数据库已有的 workspace 绝对路径；持续存储接入仍有临时依赖 |
@@ -180,13 +188,13 @@ curl -fsS https://<admin-domain>/admin/login >/dev/null
 
 Linux 上沿用的 `/Users/dmeck/project/ink-dream-memory/backend/data/agent-workspace` 是 ECS 内已有的只读挂载别名，用于兼容数据库中的历史路径，不要求在该目录部署 Dream。调整路径前必须处理现有数据绑定，不能只改 unit 中的目录。
 
-需要代理的域名应使用 ECS 可独立访问、由线上运维管理的出口。Admin 通过 systemd 覆盖项读取回环代理地址及 Node `--use-env-proxy`；Tinyproxy 的上游按实际线上出口配置，其他可直连域名保持直连。创建配置见[服务手册](deploy-services.md#4-创建指定域名的出口服务)，其中上游占位符必须先替换为已验证的线上配置。
+2026-11-14 的旧拓扑通过 Tinyproxy 按域名分流。现行部署使用页首的统一私网代理。创建配置见[服务手册](deploy-services.md#4-创建指定域名的出口服务)，其中上游占位符必须先替换为已验证的线上配置。
 
 应用使用`OOMPolicy=stop`与`Restart=on-failure`：发生OOM时停止服务进程组，10秒后以现用`pnpm run start`重启Admin；`StartLimitIntervalSec=0`取消原启动次数限制。当前ECS重启不构建，也不启动旧源库。出口使用`Restart=always`，5分钟内最多启动三次。实际观察到出口重载会正常退出，因此依靠托管策略重新拉起；修改后核对监听端口与连通性。应用通过`Wants`启动出口服务，出口故障不会触发应用重新构建。
 
 Artifact 的持续来源必须符合现有 Reader 的只读目录、版本和 hash 合同。一次迁移复制或周期副本均不能证明生产共享存储已经接通。
 
-最终切换后的旧源 PostgreSQL 保留且停用，不能为恢复其他入口而重新上线，形成两个可写数据源。恢复与回滚均以当前 ECS 数据及已核验备份为依据。
+应用回滚继续连接内网现用 PostgreSQL。历史归档只保留迁移前的状态，不能替代现用数据库的备份。
 
 服务器上分别检查应用、出口和防火墙服务，再检查 nginx：
 

@@ -1,3 +1,4 @@
+// [Sync] 2026-12-31: use the same outgoing fetch for SDK calls including token counts.
 // [Input] Resolved provider records, encrypted credentials, and raw provider/transport failures.
 // [Output] Protocol SDK clients and stable public Gateway error classifications without credential leakage.
 // [Pos] Provider client factory and error-normalization boundary for the Gateway domain.
@@ -7,6 +8,7 @@ import Anthropic, { APIError as AnthropicAPIError } from "@anthropic-ai/sdk";
 import OpenAI, { APIError as OpenAIAPIError } from "openai";
 import type { ResolvedBillableModel } from "../models/resolver";
 import { decryptCredential } from "../security/credential-encryption";
+import { serverFetch } from "../server-egress";
 import { GatewayError } from "./errors";
 import { resolveProviderBaseUrl } from "./provider-endpoint";
 import { resolveProviderAuthMode } from "./provider-auth";
@@ -48,6 +50,7 @@ export function createAnthropicProviderClient(
       protocol: "anthropic",
       baseUrl: resolved.provider.baseUrl,
     }),
+    fetch: serverFetch,
     timeout: resolved.provider.timeoutMs,
     maxRetries: resolved.provider.maxRetries,
   });
@@ -72,6 +75,7 @@ export function createOpenAIProviderClient(resolved: ResolvedBillableModel) {
       protocol: "openai",
       baseUrl: resolved.provider.baseUrl,
     }),
+    fetch: serverFetch,
     timeout: resolved.provider.timeoutMs,
     maxRetries: resolved.provider.maxRetries,
   });

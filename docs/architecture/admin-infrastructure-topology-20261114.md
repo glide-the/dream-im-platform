@@ -1,3 +1,4 @@
+<!-- [Sync] 2026-12-31: 保留原拓扑快照，旧策略实现链接固定到当时版本。 -->
 <!-- [Input] 2026-11-14迁移回执、两台主机的只读服务/端口/配置核对、现用模型网络策略及本机同步任务状态。 -->
 <!-- [Output] 迁移后的物理部署、业务边界、发布控制、网络出口、文件存储和恢复关系。 -->
 <!-- [Pos] Admin现用架构拓扑快照；具体操作沿部署指南，版本与验收沿迁移回执。 -->
@@ -193,7 +194,7 @@ Admin当前认证URL为`https://ink-admin.suoxya.com/api/auth`，Dream API resou
 1. [外部PostgreSQL迁移回执](../verification/external-postgresql-cutover-20261114.md)：两次操作、首次保护性恢复、最终checksum差异0、角色与ACL摘要一致、88/88迁移记录、五类连接及受限发布`preflight postgres`通过。
 2. [部署指南](../deploy.md)与[服务手册](../deploy-services.md)：现用systemd入口、外部数据库配置、完整数据库unit、发布和恢复合同。
 3. 本次只读补充核对：应用/数据库/订阅timer/代理状态、监听端口、nginx路由、Tinyproxy域名规则、已有代理容器、文件只读bind、实际模型网络策略，以及Mac任务加载状态。SSH、策略查询和任务状态核对命令均退出0；旧relay查询返回“未加载”，按观察如实记录。
-4. 源码边界：[模型出口策略](../../app/lib/model-egress-policy.ts)、[模型出口执行](../../app/lib/model-egress.ts)、[认证连接](../../app/lib/auth/database.ts)、[受限发布接收器](../../scripts/admin-action-deploy.py)、[手动发布workflow](../../.github/workflows/deploy-admin.yml)。
+4. 源码边界：[当时的模型出口策略](https://github.com/glide-the/dream-im-platform/blob/7cd999efef57b97c20723e56427e8cda677762d0/app/lib/model-egress-policy.ts)、[当时的模型出口执行](https://github.com/glide-the/dream-im-platform/blob/7cd999efef57b97c20723e56427e8cda677762d0/app/lib/model-egress.ts)、[现行服务端出口](../../app/lib/server-egress.ts)、[认证连接](../../app/lib/auth/database.ts)、[受限发布接收器](../../scripts/admin-action-deploy.py)、[手动发布workflow](../../.github/workflows/deploy-admin.yml)。
 5. 图文交付校验：五个Mermaid图均通过实际解析与渲染，已导出PNG、SVG及可编辑Mermaid源文件；本地Markdown引用与目录索引检查、`git diff --check`均退出0。图中边界标题和连接标签已检查，修正了初版的多行边界标题遮挡。
 
 本图描述已核对的部署与配置，不把公开登录页或元数据检查写成真实账户、真实模型、Dream远端进程或新Artifact文件的完整业务验收。本轮只整理拓扑，没有修改运行配置、重启服务或触发新的部署。

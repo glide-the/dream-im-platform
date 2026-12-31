@@ -1,3 +1,8 @@
+// [Input] S3 configuration and Node HTTP agents initialized with the service proxy environment.
+// [Output] Server-side object operations and presigned URLs.
+// [Pos] S3 adapter. Signed URL generation keeps the public endpoint unchanged.
+import { globalAgent as httpAgent } from "node:http";
+import { globalAgent as httpsAgent } from "node:https";
 import path from "node:path";
 import {
   S3Client,
@@ -85,6 +90,7 @@ export const createS3FileStorage = (): FileStorage => {
     region,
     endpoint,
     forcePathStyle,
+    requestHandler: { httpAgent, httpsAgent },
   });
 
   return {
