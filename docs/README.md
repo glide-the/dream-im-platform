@@ -1,3 +1,4 @@
+<!-- [Sync] 2026-12-31: 更新 Admin 公网代理配置，保留旧版开关回执。 -->
 <!-- [Sync] 2026-11-08: 索引价格目录接入ECS现有Docker NAT出口的维护回执。 -->
 <!-- [Sync] 2026-11-08: 索引完整手动发布成功回执和原数据保持记录。 -->
 <!-- [Sync] 2026-11-08: 索引GitHub手动发布，旧源码构建及恢复记录保留。 -->
@@ -28,9 +29,9 @@
 
 - [Admin 外部 PostgreSQL 迁移与发布流程调整](verification/external-postgresql-cutover-20261114.md)
 
-- [模型中心本机 Docker NAT 代理](design/model-center-network-proxy.md)
-- [模型中心 Docker NAT 开关验证](verification/model-center-network-proxy-20261109.md)
-- [模型中心 Docker NAT 开关发布](verification/model-center-network-proxy-release-20261109.md)
+- [Admin 公网请求出口](design/model-center-network-proxy.md)
+- [历史模型中心 Docker NAT 开关验证](verification/model-center-network-proxy-20261109.md)
+- [历史模型中心 Docker NAT 开关发布](verification/model-center-network-proxy-release-20261109.md)
 
 - [Dream 图片模型分工专项执行记录](/Users/dmeck/project/ink-dream-memory/docs/exec/image-model-call-division-20261010.md)
 - [Image 模型分工修订前 PRD 原文（历史）](prd/image-model-center/history-20261010-dream-model-division.md)

@@ -1,3 +1,4 @@
+// [Sync] 2026-12-31: follow the shared Admin HTTP(S) proxy and NO_PROXY configuration.
 // [Sync] 2026-10-10: cover explicit generic Responses selection, original defaults and fail-closed ownership.
 // [Input] Mock provider fetch, resolved credentials/config, client cancellation, and fake timeout clock.
 // [Output] Regression proof for safe headers, captured upstream errors, credential redaction, and timeout behavior.
@@ -8,9 +9,9 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderTimeoutError, sendProviderRequest } from "./provider-transport";
-import { resolveModelEgressFetch } from "../model-egress";
+import { resolveServerFetch } from "../server-egress";
 // [Sync] 2026-11-09: isolate the network-policy boundary; real dispatch selection has its own CONNECT contract.
-vi.mock("../model-egress", () => ({ resolveModelEgressFetch: vi.fn(async () => (...args: Parameters<typeof fetch>) => globalThis.fetch(...args)) }));
+vi.mock("../server-egress", () => ({ resolveServerFetch: vi.fn(async () => (...args: Parameters<typeof fetch>) => globalThis.fetch(...args)) }));
 
 const managedMocks = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -84,7 +85,7 @@ function managedAccess(token = "managed-token", credentialRevision = 2) {
 
 describe("provider transport Claude Code compatibility", () => {
   it("does not mark a Provider dispatch when network configuration cannot be resolved", async () => {
-    vi.mocked(resolveModelEgressFetch).mockRejectedValueOnce(new Error("network policy unavailable"));
+    vi.mocked(resolveServerFetch).mockRejectedValueOnce(new Error("network policy unavailable"));
     const onDispatch = vi.fn();
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     await expect(sendProviderRequest({ resolved: resolved(), body: {}, requestSignal: new AbortController().signal, onDispatch })).rejects.toThrow("network policy unavailable");

@@ -1,3 +1,5 @@
+<!-- [Sync] 2026-12-31: Admin 的公网 HTTP(S) 直接使用内网 Docker 代理，回环端口仅供发布和旧版兼容。 -->
+<!-- [Sync] 2026-12-31: 更新 VPC 直连的监听、防火墙和代理兼容服务要求，标明公网旧库已退役。 -->
 <!-- [Sync] 2026-12-27: 个人 Token 的 0088 迁移、两次发布和真实验证。 -->
 <!-- [Sync] 2026-12-24: 更新 Admin、代理和订阅任务的服务归属，区分两端发布入口。 -->
 <!-- [Sync] 2026-11-12: 登记独立订阅周期timer、原服务入口及正常触发回执。 -->
@@ -27,18 +29,19 @@
 
 | 所在位置 | 服务 / 标签 | 配置位置 | 职责及正常状态 |
 | --- | --- | --- | --- |
-| 内网 `172.24.244.97` | `ink-memory-admin.service` | `/etc/systemd/system/ink-memory-admin.service` 与 drop-in | `pnpm run start --hostname 127.0.0.1`，保留私有监听和 ARMS，校验数据库余量 |
+| 内网 `172.24.244.97` | `ink-memory-admin.service` | `/etc/systemd/system/ink-memory-admin.service` 与 drop-in | `pnpm run start --hostname 0.0.0.0`，先加载 `ink-admin-vpc.service`，3000 仅允许本机回环和 `172.24.244.96`，保留 ARMS |
+| 内网 `172.24.244.97` | `ink-model-egress.socket` | `127.0.0.1:17892` | 保留给受限发布接收器和旧版回滚。新版 Admin 直接使用 `172.24.244.96:17892`，无须此跳转 |
 | 内网 `172.24.244.97` | `ink-memory-subscription-periods.timer` | 同名 systemd unit | 唯一订阅调度，公网机旧任务保持停用 |
-| 公网 `39.97.252.88` | Nginx 与 `ink-admin-link.service` | 站点配置及专用 systemd unit | 原域名和 IP 接入、回环兼容、双向加密转发 |
+| 公网 `39.97.252.88` | Nginx | 站点配置 | 保留原域名、IP 和回环入口，普通请求与回调均直连 `172.24.244.97:3000` |
 | 数据库ECS `172.24.244.97` | `ink-memory-postgresql.service` | `/etc/systemd/system/ink-memory-postgresql.service` | 以`ink-postgres`运行PostgreSQL 18.1，监听私网54329；active/running、开机启用 |
-| 公网 `39.97.252.88` | Docker 出口 | `127.0.0.1:17892` | 经通道供内网 Admin 使用，保留原 Tinyproxy 服务和配置 |
+| 内网 `172.24.244.96` | Docker 出口 | `172.24.244.96:17892` 和 `127.0.0.1:17892` | 先加载 `ink-proxy-vpc.service`，在 Docker 地址转换前仅允许 `172.24.244.97` 跨机接入，保留本机 Tinyproxy |
 | 公网 `39.97.252.88` | `ink-admin-local-ports.service` | `/etc/systemd/system/ink-admin-local-ports.service` | 加载本服务自己的 nftables 表；一次性任务完成后为 `active (exited)` |
 
 本手册命令在对应主机执行；历史首次创建章节属于应用ECS，独立数据库维护属于数据库ECS。2026-11-08已实际核对并使用应用ECS本机Docker NAT出口，见[价格目录出口回执](verification/ecs-pricing-catalog-egress-20261108.md)。个人电脑桥接的历史事实与其他待核对项保留在[问题记录](verification/ecs-admin-temporary-bridges-20261029.md)。
 
-2026-11-14起，数据库独立于Admin应用生命周期。停止或重启应用不再关闭PostgreSQL；原应用主机的数据目录保留停机快照，不能自动重新上线。内嵌supervisor生命周期仅适用于明确配置为`embedded-postgres`的实例。
+2026-11-14 起，数据库独立于 Admin 应用生命周期。停止或重启应用不会关闭 PostgreSQL。公网旧库已归档并移除，普通发布与应用回滚不得创建新的数据目录。内嵌 supervisor 仅适用于明确配置为 `embedded-postgres` 的实例。
 
-内网 Admin 需要只读 Artifact 挂载。公网 Nginx 与服务出口依赖 `ink-admin-link.service`。分别验证内网应用、原 IP、域名、鉴权和代理可用性。
+内网 Admin 需要只读 Artifact 挂载。保持 `ink-admin-link.service` 停用，受限 SSH 发布入口独立保留。分别验证内网应用、原 IP、域名、鉴权、代理出口和非授权来源拦截。
 
 ## 当前发布与恢复（2026-12-24）
 
@@ -104,7 +107,7 @@ WantedBy=multi-user.target
 
 现用HBA以SCRAM允许应用私网`172.24.244.96/32`上的四个既有登录角色及回环连接，其他来源不匹配允许规则。应用主机继续管理自己的回环端口防火墙；本轮没有修改安全组或主机防火墙。目标swap为空、zswap为N，`swapfile.swap`已mask，fstab对应条目移除，交换文件本身保留。
 
-Admin 与独立 PostgreSQL 服务均在内网 ECS 维护。公网机上的历史源库保持停机，见[上次数据库迁移回执](verification/external-postgresql-cutover-20261114.md)。
+Admin 与独立 PostgreSQL 服务均在内网 ECS 维护。[上次数据库迁移回执](verification/external-postgresql-cutover-20261114.md)中的公网源库路径仅供历史核对。
 
 ## ECS 首次创建与配置记录
 
@@ -460,7 +463,7 @@ WorkingDirectory=/srv/ink-admin-releases/REPLACE_WITH_VERIFIED_RELEASE
 
 </details>
 
-### 当前指定域名出口（2026-11-08）
+### 历史指定域名出口（2026-11-08）
 
 Admin继续使用`HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:17891`及Node的`--use-env-proxy`。Tinyproxy将原Google/Codex域名和新增精确域名`models.dev`转到既有`127.0.0.1:17892`；该回环端口由已运行的`ink-admin-egress-tun-proxy-1`映射到容器7890端口。容器配置来自`/opt/ink-admin-egress/config.yaml`，本次复用原容器及配置。
 

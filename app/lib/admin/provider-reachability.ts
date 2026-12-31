@@ -1,5 +1,5 @@
-// [Sync] 2026-11-09: route default outbound requests through the shared model-center Docker NAT policy.
-import { modelEgressFetch } from "../model-egress";
+// [Sync] 2026-12-31: follow the shared Admin HTTP(S) proxy and NO_PROXY configuration.
+import { serverFetch } from "../server-egress";
 import type { PoolClient } from "pg";
 
 import { withPlatformClient, withPlatformTransaction } from "../platform-db";
@@ -63,7 +63,7 @@ export async function probeProviderReachability(
   } = {},
 ): Promise<ProviderReachabilityResult> {
   const baseUrl = resolveProviderBaseUrl(input);
-  const fetcher = dependencies.fetcher ?? modelEgressFetch;
+  const fetcher = dependencies.fetcher ?? serverFetch;
   const now = dependencies.now ?? Date.now;
   const testedAt = dependencies.testedAt ?? (() => new Date());
   const timeoutMs = dependencies.timeoutMs ?? PROBE_TIMEOUT_MS;

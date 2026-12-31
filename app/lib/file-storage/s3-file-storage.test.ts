@@ -1,3 +1,8 @@
+// [Input] Mock S3 client and server-owned HTTP agents.
+// [Output] Storage and proxy wiring contracts without network access.
+// [Pos] S3 adapter tests.
+import { globalAgent as httpAgent } from "node:http";
+import { globalAgent as httpsAgent } from "node:https";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@aws-sdk/s3-request-presigner", () => ({
@@ -8,6 +13,7 @@ vi.mock("@aws-sdk/s3-request-presigner", () => ({
 }));
 
 const sendMock = vi.fn();
+const clientConfig = vi.fn();
 
 vi.mock("@aws-sdk/client-s3", () => {
   class BaseCmd {
@@ -21,7 +27,7 @@ vi.mock("@aws-sdk/client-s3", () => {
   class MockS3Client {
     send = sendMock;
     constructor(_config: Record<string, unknown>) {
-      // Config is received but not used in mock
+      clientConfig(_config);
     }
   }
   
@@ -39,12 +45,18 @@ import { createS3FileStorage } from "./s3-file-storage";
 describe("s3-file-storage", () => {
   beforeEach(() => {
     sendMock.mockReset();
+    clientConfig.mockClear();
     process.env.FILE_STORAGE_S3_BUCKET = "my-bucket";
     process.env.FILE_STORAGE_S3_REGION = "us-east-2";
     process.env.FILE_STORAGE_PREFIX = "uploads";
     delete process.env.FILE_STORAGE_S3_PUBLIC_BASE_URL;
     delete process.env.FILE_STORAGE_S3_ENDPOINT;
     delete process.env.FILE_STORAGE_S3_FORCE_PATH_STYLE;
+  });
+
+  it("uses Node's environment-aware agents for both S3 transports", () => {
+    createS3FileStorage();
+    expect(clientConfig).toHaveBeenCalledWith(expect.objectContaining({ requestHandler: { httpAgent, httpsAgent } }));
   });
 
   it("uploads and returns sourceUrl + metadata", async () => {

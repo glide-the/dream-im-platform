@@ -1,6 +1,6 @@
-// [Input] Production Provider registry, synthetic network DTOs and an owned styled component server.
-// [Output] Switch persistence projection, failed-save/conflict recovery, permissions and narrow layout evidence.
-// [Pos] Provider-free browser component contract; PostgreSQL persistence and authorization are separate server tests.
+// [Input] Production Provider registry with controlled Refine permissions and a styled loopback server.
+// [Output] Text and image Provider access, narrow layout and absence of legacy proxy controls and requests.
+// [Pos] Provider-free component checks for server-managed egress.
 import { expect, test } from "@playwright/test";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
@@ -9,7 +9,6 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import postcss, { type AcceptedPlugin } from "postcss";
 import tailwind from "@tailwindcss/postcss";
-import type { ModelEgressPolicy } from "../../app/lib/model-egress-policy";
 
 let server: Server;
 let origin: string;
@@ -20,7 +19,7 @@ test.beforeAll(async () => {
   const bundle = await esbuild.build({
     stdin: { contents: `import React from "react"; import { createRoot } from "react-dom/client";
       import Registry from ${JSON.stringify(resolve("app/components/admin/AIProviderRegistry.tsx"))};
-      createRoot(document.getElementById("root")).render(React.createElement(Registry));`, resolveDir: process.cwd(), loader: "tsx" },
+      createRoot(document.getElementById("root")).render(React.createElement(Registry, { imageOnly: location.pathname === "/image-models" }));`, resolveDir: process.cwd(), loader: "tsx" },
     bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic", logLevel: "silent",
     define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     plugins: [{ name: "refine-boundary", setup(build: {
@@ -48,56 +47,33 @@ test.beforeAll(async () => {
 test.afterAll(async () => { server?.closeAllConnections(); if (server) await new Promise<void>((done) => server.close(() => done())); });
 
 for (const width of [1440, 390]) {
-  test(`Provider-wide switch saves, reloads and recovers from a stale revision at ${width}px`, async ({ page }, info) => {
-    const diagnostics: string[] = [];
-    page.on("pageerror", (error) => diagnostics.push(error.message));
-    page.on("console", (message) => { if (message.type() === "error" && !message.text().includes("409")) diagnostics.push(message.text()); });
-    page.on("requestfailed", (request) => diagnostics.push(request.failure()?.errorText ?? "request failed"));
-    page.on("response", (response) => { if (response.status() >= 500) diagnostics.push(`HTTP ${response.status()}`); });
-    let policy: ModelEgressPolicy = { defaultEnabled: false, desiredEnabled: false, effectiveEnabled: false, configured: true, revision: null, status: "disabled" };
-    let conflict = false;
-    const mutations: unknown[] = [];
-    await page.route("**/api/admin/model-egress", async (route) => {
-      if (route.request().method() === "PATCH") {
-        const body = route.request().postDataJSON(); mutations.push(body);
-        if (conflict) { await route.fulfill({ status: 409, json: { error: { message: "代理设置已被其他管理员修改，请刷新后重试" } } }); return; }
-        expect(body.expectedRevision).toBe(policy.revision);
-        policy = { ...policy, desiredEnabled: body.enabled, effectiveEnabled: body.enabled, status: body.enabled ? "enabled" : "disabled", revision: (policy.revision ?? 0) + 1 };
+  for (const center of ["models", "image-models"]) {
+    test(`${center} keeps Provider access without a proxy switch at ${width}px`, async ({ page }, info) => {
+      const diagnostics: string[] = [];
+      const policyRequests: string[] = [];
+      page.on("pageerror", (error) => diagnostics.push(error.message));
+      page.on("console", (message) => { if (message.type() === "error") diagnostics.push(message.text()); });
+      page.on("requestfailed", (request) => diagnostics.push(request.failure()?.errorText ?? "request failed"));
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/admin/model-egress") policyRequests.push(request.method());
+      });
+      await page.setViewportSize({ width, height: 1000 });
+      for (const readonly of [false, true]) {
+        await page.goto(`${origin}/${center}${readonly ? "?readonly" : ""}`);
+        await expect(page.getByRole("heading", { name: "供应商", exact: true })).toBeVisible();
+        const create = page.getByRole("link", { name: /添加 Provider/ });
+        if (readonly) {
+          await expect(create).toHaveCount(0);
+        } else {
+          await expect(create).toHaveAttribute("href", `/admin/${center}/providers/new`);
+        }
+        await expect(page.getByText("本机 Docker NAT 代理", { exact: true })).toHaveCount(0);
+        await expect(page.getByRole("switch", { name: /代理/ })).toHaveCount(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await page.screenshot({ path: info.outputPath(`${center}-${width}-${readonly ? "readonly" : "create"}.png`), fullPage: true });
       }
-      await route.fulfill({ json: { data: policy } });
+      expect(policyRequests).toEqual([]);
+      expect(diagnostics).toEqual([]);
     });
-    await page.setViewportSize({ width, height: 1000 });
-    await page.goto(origin);
-    await expect(page.getByRole("heading", { name: "供应商", exact: true })).toBeVisible();
-    const control = page.getByRole("switch", { name: "启用本机 Docker NAT 代理" });
-    await expect(control).toBeEnabled(); await expect(control).not.toBeChecked();
-    await control.focus(); await page.keyboard.press("Space");
-    await expect(control).toBeChecked(); await expect(page.getByRole("status").filter({ hasText: /^已启用$/ })).toBeVisible();
-    expect(mutations[0]).toEqual({ enabled: true, expectedRevision: null });
-    await page.screenshot({ path: info.outputPath(`provider-network-enabled-${width}.png`), fullPage: true });
-    await page.reload(); await expect(control).toBeChecked();
-    conflict = true; await control.click();
-    await expect(page.getByRole("alert")).toContainText("已被其他管理员修改"); await expect(control).toBeChecked();
-    policy = { ...policy, revision: 2 }; conflict = false;
-    await page.getByRole("button", { name: "重新读取设置" }).click();
-    await expect(page.getByRole("alert")).toHaveCount(0);
-    await control.click(); await expect(control).not.toBeChecked();
-    expect(mutations.at(-1)).toEqual({ enabled: false, expectedRevision: 2 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.screenshot({ path: info.outputPath(`provider-network-${width}.png`), fullPage: true });
-    expect(diagnostics).toEqual([]);
-  });
+  }
 }
-test("read-only and missing proxy capability keep the switch unavailable", async ({ page }) => {
-  let configured = true;
-  let writes = 0;
-  await page.route("**/api/admin/model-egress", async route => {
-    if (route.request().method() === "PATCH") writes++;
-    await route.fulfill({ json: { data: { defaultEnabled: false, desiredEnabled: false, effectiveEnabled: false, configured, revision: null, status: "disabled" } } });
-  });
-  await page.goto(`${origin}/?readonly`);
-  const control = page.getByRole("switch"); await expect(control).toBeDisabled();
-  configured = false; await page.goto(origin);
-  await expect(page.getByText("服务器尚未配置可用的本机代理地址，请联系运维配置。")).toBeVisible();
-  await expect(control).toBeDisabled(); expect(writes).toBe(0);
-});

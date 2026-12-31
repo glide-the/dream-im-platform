@@ -1,12 +1,13 @@
+// [Sync] 2026-12-31: follow the shared Admin HTTP(S) proxy and NO_PROXY configuration.
 // [Input] Mocked static/managed credentials, fetch responses, abort signals, and Image error envelopes.
 // [Output] Images transport evidence for pre-abort, timeout, one 401 renewal, and reliable error usage.
 // [Pos] Provider-free low-level Images transport regression.
 // [Sync] 2026-10-09: cover dispatch fences, bounded failures, and one managed credential renewal.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveModelEgressFetch } from "../model-egress";
+import { resolveServerFetch } from "../server-egress";
 // [Sync] 2026-11-09: isolate network policy while retaining the real Images credential/timeout lifecycle.
-vi.mock("../model-egress", () => ({ resolveModelEgressFetch: vi.fn(async () => (...args: Parameters<typeof fetch>) => globalThis.fetch(...args)) }));
+vi.mock("../server-egress", () => ({ resolveServerFetch: vi.fn(async () => (...args: Parameters<typeof fetch>) => globalThis.fetch(...args)) }));
 
 import {
   ImageProviderHttpError,
@@ -57,7 +58,7 @@ beforeEach(() => {
 
 describe("Images Provider transport", () => {
   it("does not mark an image dispatch when network configuration cannot be resolved", async () => {
-    vi.mocked(resolveModelEgressFetch).mockRejectedValueOnce(new Error("network policy unavailable"));
+    vi.mocked(resolveServerFetch).mockRejectedValueOnce(new Error("network policy unavailable"));
     const onDispatch = vi.fn();
     const fetcher = vi.spyOn(globalThis, "fetch");
     try {

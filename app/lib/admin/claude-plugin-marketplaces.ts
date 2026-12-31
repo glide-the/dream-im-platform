@@ -1,3 +1,4 @@
+// [Sync] 2026-12-31: route GitHub and the restricted Git process through server egress.
 // [Input] Admin session/RBAC, Admin-owned PostgreSQL catalog tables, bounded HTTPS remotes, and Claude marketplace manifests.
 // [Output] Global Remote Marketplace CRUD, commit-pinned GitHub raw/Git synchronization, immutable revisions, entry policy commands, and thin Route Handler responses.
 // [Pos] ClaudePlugin Marketplace control-plane service; Dream consumes only approved entries through the published capability.
@@ -7,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
+import { serverFetch, serverProxyEnvironment } from "../server-egress";
 import {
   lstat,
   mkdir,
@@ -670,6 +672,7 @@ async function runGit(args: string[], cwd?: string) {
       env: {
         NODE_ENV: process.env.NODE_ENV,
         PATH: process.env.PATH,
+        ...serverProxyEnvironment(),
         GIT_TERMINAL_PROMPT: "0",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
@@ -721,7 +724,7 @@ async function fetchGitHubJson<T>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await serverFetch(url, {
       headers: {
         accept: "application/vnd.github+json",
         "user-agent": "ink-memory-admin-marketplace-sync",
@@ -821,7 +824,7 @@ async function fetchGitHubFile(
   );
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await serverFetch(url, {
       headers: { "user-agent": "ink-memory-admin-marketplace-sync" },
       redirect: "error",
       signal,
