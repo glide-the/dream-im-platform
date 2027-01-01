@@ -1,3 +1,4 @@
+// [Sync] 2027-01-01: 合并产品和部署配置中的下架模板。
 // [Sync] 2026-10-28: dispatch the read-only actor Deck/Agent catalog within the existing authenticated UOW.
 // [Input] Strict named domain operation, verified actor and the existing Admin receipt/UOW transaction.
 // [Output] Validated Deck/Voice result; every aggregate write remains atomic with its receipt.
@@ -14,9 +15,28 @@ import * as dto from "./deckVoiceDto";
 import {DeckVoiceRepository} from "./deckVoiceRepository";
 import {dreamUnifiedSchemaRequirement} from "./chatThreadService";
 import {deckContentCanonicalSchemaRequirement} from "./schemaRequirements";
-import {codeSystemDeckTemplates} from "./systemDeckTemplates";
+import {codeRetiredSystemDeckIds, codeSystemDeckTemplates} from "./systemDeckTemplates";
 export type DeckVoiceActor={principal:PrincipalDto;threadScope:string|null};
-export function configuredDeckVoicePolicy(){let raw:unknown;try{raw=JSON.parse(requiredAuthValue("DREAM_DECK_POLICY_JSON"));}catch{throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");}const parsed=dto.deckVoicePolicyDto.safeParse(raw);if(!parsed.success)throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");const configured=new Map(parsed.data.additional_system_decks.map(template=>[template.id,template]));for(const template of codeSystemDeckTemplates){const existing=configured.get(template.id);if(existing&&JSON.stringify(existing)!==JSON.stringify(template))throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");configured.set(template.id,template);}const merged=dto.deckVoicePolicyDto.safeParse({...parsed.data,additional_system_decks:[...configured.values()]});if(!merged.success)throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");return merged.data;}
+export function configuredDeckVoicePolicy() {
+  let raw: unknown;
+  try { raw = JSON.parse(requiredAuthValue("DREAM_DECK_POLICY_JSON")); }
+  catch { throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED"); }
+  const parsed = dto.deckVoicePolicyDto.safeParse(raw);
+  if (!parsed.success) throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");
+  const configured = new Map(parsed.data.additional_system_decks.map(template => [template.id, template]));
+  for (const template of codeSystemDeckTemplates) {
+    const existing = configured.get(template.id);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(template)) throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");
+    configured.set(template.id, template);
+  }
+  const merged = dto.deckVoicePolicyDto.safeParse({
+    ...parsed.data,
+    retired_system_deck_ids: [...new Set([...parsed.data.retired_system_deck_ids, ...codeRetiredSystemDeckIds])],
+    additional_system_decks: [...configured.values()],
+  });
+  if (!merged.success) throw new AuthBoundaryError("DECK_POLICY_NOT_CONFIGURED");
+  return merged.data;
+}
 export const deckVoiceSchemaRequirements:readonly SchemaRequirement[]=[deckContentCanonicalSchemaRequirement,dreamUnifiedSchemaRequirement,{capability:"dream.deck-content-versions.v1",version:1,contractSha256:"ca7ad5914895d6aa9e8c7d576b9af3ed65b44f34318e068d2fc10c90e351e4c3"}];
 export async function runDeckVoiceOperation(operation:dto.DeckVoiceOperation,input:unknown,actor:DeckVoiceActor,tx:DataTransaction,policy=configuredDeckVoicePolicy()){
  const contract=dto.deckVoiceOperationContracts[operation];if(!contract)throw new AuthBoundaryError("DREAM_OPERATION_NOT_FOUND",404);const parsed=contract.input.safeParse(input);if(!parsed.success)throw new AuthBoundaryError("INPUT_INVALID",400);const principal=principalDto.parse(actor.principal);if(actor.threadScope!==null)throw new AuthBoundaryError("DREAM_DELEGATION_SCOPE_REQUIRED",403);if(!principal.scopes.includes(contract.kind==="read"?"dream:read":"dream:write"))throw new AuthBoundaryError("DREAM_SCOPE_REQUIRED",403);

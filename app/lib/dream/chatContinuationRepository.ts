@@ -1,3 +1,4 @@
+// [Sync] 2027-01-01: 核对首次 Dream 已派发的隐藏消息与运行中的任务，沿用对话锁和队列防重。
 // [Sync] 2026-11-27: 在原 Thread 锁内复核续期授权并结束中断的普通输入。
 // [Input] Authenticated Chat owner, locked Thread, exact history digest and attempt identity.
 // [Output] Consistent canonical history, one durable queue claim and monotonic query phase.
@@ -12,6 +13,9 @@ import { runtimeDelegations as grants } from "@ink-memory/db/schema/auth";
 import { chatAutoTitleCapacity } from "../../../config/dream-domain-policy";
 import { stripPythonString } from "./deckPluginManifestDto";
 import { AuthBoundaryError } from "../auth/config";
+import { dreamLaunchProtocolPolicy } from "../../../config/dream-launch-policy";
+import { dreamLaunchDispatchContextDto } from "./dreamLaunchDispatchDto";
+import { DreamLaunchDispatchRepository } from "./dreamLaunchDispatchRepository";
 import { ChatThreadRepository } from "./chatThreadRepository";
 import { canonicalMessageJson, continuationClaimInputDto, continuationProgressInputDto, continuationSnapshotInputDto } from "./chatThreadDto";
 import type { DataTransaction } from "./database";
@@ -101,6 +105,30 @@ export class ChatContinuationRepository {
     const history_digest = createHash("sha256").update(canonicalMessageJson({ session: bound.claude_session_id, contract: bound.agent_contract_version, messages })).digest("hex");
     return { thread: bound, messages, history_digest };
   }
+  // The launch dispatcher persists the hidden input before the first query. Read the
+  // owned Run without acquiring a Run lock while holding the Thread lock.
+  private async isDispatchedLaunch(
+    snapshot: Awaited<ReturnType<ChatContinuationRepository["snapshot"]>>,
+    messageId: string,
+    metadata: Record<string, unknown> | null | undefined,
+  ) {
+    const { thread, messages } = snapshot;
+    if (metadata?.kind !== dreamLaunchProtocolPolicy.metadataKind || metadata.schemaVersion !== dreamLaunchProtocolPolicy.metadataVersion ||
+        metadata.visibility !== "system-hidden" || metadata.dispatchStatus !== "dispatched" || messages.length !== 0 ||
+        metadata.actorId !== this.chat.canonicalUserId || typeof metadata.workspaceId !== "string" ||
+        metadata.threadId !== thread.id || metadata.deckId !== thread.deck_id || metadata.agentId !== thread.voice_id) return false;
+    const context = dreamLaunchDispatchContextDto.safeParse(metadata.dreamContext);
+    if (!context.success) return false;
+    const c = context.data;
+    if (c.thread_id !== thread.id || c.deck_id !== thread.deck_id || c.agent_id !== thread.voice_id ||
+        c.workflow_run_id !== metadata.workflowRunId) return false;
+    const run = await new DreamLaunchDispatchRepository(this.tx).run(this.chat.canonicalUserId, metadata.workspaceId, c.workflow_run_id, false);
+    return run?.status === "running" && run.source_voice_thread_id === thread.id && run.source_message_id === messageId &&
+      run.idempotency_key === metadata.idempotencyKey && run.deck_plugin_id === c.deck_plugin_id &&
+      run.deck_plugin_version === c.deck_plugin_version && run.deck_plugin_binding_id === c.deck_plugin_binding_id &&
+      run.binding_revision === c.binding_revision && run.deck_runtime_snapshot_id === c.deck_runtime_snapshot_id &&
+      run.runtime_plugin_lock_id === c.runtime_plugin_lock_id;
+  }
   async claim(input: z.infer<typeof continuationClaimInputDto>) {
     const snapshot = await this.snapshot({ thread_id: input.thread_id, message_id: input.message_id, dispatch_turn_id: input.dispatch_turn_id }, true);
     if (snapshot.history_digest !== input.history_digest || snapshot.thread.claude_session_id !== input.claude_session_id) throw new AuthBoundaryError("CHAT_CONTINUATION_HISTORY_CHANGED", 409);
@@ -111,9 +139,12 @@ export class ChatContinuationRepository {
     if (stored) {
       if (stored.role !== "user" || canonicalMessageJson(stored.parts) !== canonicalMessageJson(JSON.parse(input.parts_json)) || canonicalMessageJson(stored.metadata) !== canonicalMessageJson(input.metadata_json === null ? null : JSON.parse(input.metadata_json))) throw new AuthBoundaryError("CHAT_MESSAGE_IDENTITY_CONFLICT", 409);
       // Only a pre-existing authoritative queue/technical dispatch may adopt an already saved input.
-      if (!prior && !["scheduled-chat", "task-session-result", "story-workspace-dream-confirmation", "story-workspace-dream-auto-repair"].includes(String(stored.metadata?.kind))) throw new AuthBoundaryError("CHAT_CONTINUATION_RESULT_UNKNOWN", 409);
+      if (!prior && !["scheduled-chat", "task-session-result", "story-workspace-dream-confirmation", "story-workspace-dream-auto-repair"].includes(String(stored.metadata?.kind)) &&
+          !await this.isDispatchedLaunch(snapshot, input.message_id, stored.metadata)) throw new AuthBoundaryError("CHAT_CONTINUATION_RESULT_UNKNOWN", 409);
       if (!prior) await this.tx.insert(queue).values({ message_id: input.message_id, thread_id: input.thread_id });
     } else {
+      if (input.metadata_json && JSON.parse(input.metadata_json)?.kind === dreamLaunchProtocolPolicy.metadataKind)
+        throw new AuthBoundaryError("CHAT_CONTINUATION_RESULT_UNKNOWN", 409);
       await this.chat.enqueueInput({ ...input, title_candidate: [...stripPythonString(input.title_candidate)].slice(0, chatAutoTitleCapacity()).join("") });
     }
     const current = (await this.chat.listInputs(input.thread_id)).find(v => v.message_id === input.message_id)!;

@@ -1,7 +1,10 @@
+// [Sync] 2027-01-01: 下架旧版剧本创作团队，保留历史来源标识。
 // [Input] Product-owned system Deck definitions that must exist for every Dream user.
 // [Output] Closed template objects merged into the validated Admin Deck policy.
 // [Pos] Code-owned system Deck registry; persistence remains in DeckVoiceRepository.
 // [Sync] 2026-09-19: register the music-creation system Deck with coordinator, arranger, lyricist, and exact plugins.
+
+export const codeRetiredSystemDeckIds = ["screenplay_creation_deck"] as const;
 
 export const codeSystemDeckTemplates = [
   {
