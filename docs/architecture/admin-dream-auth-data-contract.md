@@ -1,3 +1,4 @@
+<!-- [Sync] 2027-01-01: 记录 Dream 已派发输入的首次领取条件、去重及系统卡片下架行为。 -->
 <!-- [Sync] 2026-12-19: chat-thread.search-page 按归属筛选并分页，旧搜索限制响应规模。 -->
 <!-- [Sync] 2026-11-08: 原Client可显式登记同路径HTTP loopback回调以支持独立App监听；issuer与资源保持。 -->
 <!-- [Sync] 2026-10-26: Confirmation scans evaluate current claim eligibility before taking Run/entity write locks; original authority and transition checks remain on eligible claims. -->
@@ -31,6 +32,12 @@
 # Admin / Dream 认证与领域数据契约
 
 版本`0.1`。状态：既有认证与管理服务已按下述协议运行；本次 Registry199-204 和迁移 0068 仅在工作树与隔离 PostgreSQL 验证，正常数据库尚未激活。精确旧 Google 主体采用、精确旧 Dream credential 采用、真实 Google/credential 返回 Dream 和 Device approve/deny/refresh/revoke 已通过。Dream 模型入口经 Gateway key exact-scope rotation 后返回200，启用的外部MCP OAuth replacement仍待完成后复测可见模型输出。[204 操作源码契约](admin-dream-operation-contracts.json)由真实 Zod 输入/输出与注册表生成，是否可用仍由各操作的物理 capability 判定。Registry170-174 Deck Plugin control、Registry175-182 Claude Plugin、Registry183-184 builtin plugin、Registry185-191 Story Workspace artifact、Registry192-198 Chat queue/task-session和 Registry199-204 task-result 操作按append-only顺序追加，并继续使用DTO → Domain Service → typed Repository → Drizzle路径。Dream生产源码关闭门禁已证明无PostgreSQL凭据、驱动、SQL、ORM、UOW、DDL或数据库fallback；该证据与真实 Google/Device/模型业务回执分别记录，不能相互替代。本稿不是完整生产部署声明。
+
+## Dream 首发消息与系统卡片目录
+
+`chat-input.claim-continuation` 在原 Thread 锁内核对历史摘要、角色、正文和元数据。尚无队列项的 `story-workspace-dream-launch` 消息须为首次派发的隐藏输入，派发状态为 `dispatched`。Admin 校验协议版本、消息主体、工作区归属、对话、卡片和角色。对应的运行中 Run 须匹配来源对话与消息、幂等键、插件版本与绑定修订、运行快照及插件锁。Admin 读取 Run 时沿用普通读，避免倒置 Run 与 Thread 的加锁顺序。匹配后在同一事务登记并领取唯一队列项。历史冲突、身份冲突和已执行输入仍按原规则拒绝。
+
+`configuredDeckVoicePolicy` 合并部署下架列表和产品下架标识。旧系统来源 `screenplay_creation_deck` 停止初始化、修复和收藏。默认来源下架时，初始化结果引用首个可用模板的用户副本。可用模板为空时返回 `DECK_POLICY_NOT_CONFIGURED`。目录隐藏已下架来源及未修改副本。缺少父级标识的旧卡片仅在未发布、无本地修改、卡片字段和有序角色定义完整匹配已下架模板时隐藏。个人卡片、已修改的卡片或角色、历史 Thread 关联和原始记录保留。接口字段及数据库结构保持原合同。
 
 ## 聊天搜索分页读取
 

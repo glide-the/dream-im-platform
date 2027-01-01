@@ -1,3 +1,4 @@
+// [Sync] 2027-01-01: 验证旧部署配置下的剧本模板下架。
 // [Input] Deployment Deck policy environment and the code-owned system Deck registry.
 // [Output] Prove music is always present once and conflicting overrides fail closed.
 // [Pos] Provider-free policy composition regression tests.
@@ -31,6 +32,7 @@ describe("configuredDeckVoicePolicy", () => {
   it("adds the code-owned music system Deck without deployment duplication", () => {
     vi.stubEnv("DREAM_DECK_POLICY_JSON", JSON.stringify(basePolicy));
     const policy = configuredDeckVoicePolicy();
+    expect(policy.retired_system_deck_ids).toEqual(["screenplay_creation_deck"]);
     expect(policy.additional_system_decks).toEqual([
       expect.objectContaining({
         id: "music_creation_deck",
